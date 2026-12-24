@@ -10,6 +10,8 @@
   display: grid;
   gap: 12px;
   min-width: 0;
+  max-width: 100%;
+  grid-template-columns: minmax(0, 1fr);
 }
 .appearance-preview {
   justify-self: start;
@@ -28,16 +30,24 @@
 }
 .appearance-options {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   min-width: 0;
 }
 .project-symbol-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(36px, 1fr));
-  gap: 4px;
-  max-height: 164px;
-  overflow: auto;
-  padding: 3px;
+  grid-template-rows: repeat(3, 40px);
+  justify-content: start;
+  grid-auto-flow: column;
+  grid-auto-columns: 40px;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: thin;
+  padding: 3px 3px 7px;
 }
 .project-symbol-grid button,
 .project-swatches button {
