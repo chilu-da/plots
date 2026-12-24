@@ -14,15 +14,7 @@ test('プロジェクトは専用ヘッダーとタブに切り替わり、設�
   const header = page.getByRole('banner')
   const tabs = header.getByRole('navigation', { name: 'プロジェクト内' })
   await expect(header.getByRole('heading', { name, exact: true })).toBeVisible()
-  await expect(tabs.getByRole('link')).toHaveText([
-    '概要',
-    'ファイル',
-    'タスク',
-    'メモ',
-    '連携',
-    'チャット',
-    'メンバー',
-  ])
+  await expect(tabs.getByRole('link')).toHaveText(['ファイル', 'タスク', 'メモ', '連携', 'チャット'])
   await expect(page.getByRole('navigation', { name: 'メイン', exact: true })).toHaveCount(0)
   await expect(header.getByRole('button', { name: '横断検索' })).toBeVisible()
   await expect(header.getByRole('button', { name: 'アカウント', exact: true })).toBeVisible()

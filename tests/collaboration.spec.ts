@@ -1,5 +1,9 @@
-import { test, expect } from '@playwright/test'
-test('メンバーとチャットのタブ、共有リンク発行、行コメント、ボード削除、スマホの形式選択', async ({
+import { test, expect, type Page } from '@playwright/test'
+async function openProjectMenuItem(page: Page, name: string) {
+  await page.getByRole('banner').locator('.project-menu-trigger').click()
+  await page.getByRole('menuitem', { name, exact: true }).click()
+}
+test('メンバーメニューとチャットタブ、共有リンク発行、行コメント、ボード削除、スマホの形式選択', async ({
   page,
   context,
   browserName,
@@ -9,7 +13,7 @@ test('メンバーとチャットのタブ、共有リンク発行、行コメ�
   await page.getByLabel('プロジェクト名').fill('共同作業 ' + crypto.randomUUID())
   await page.getByRole('button', { name: '作成', exact: true }).click()
   const nav = page.getByRole('navigation', { name: 'プロジェクト内' })
-  await nav.getByRole('link', { name: 'メンバー' }).click()
+  await openProjectMenuItem(page, 'メンバー')
   if (browserName === 'chromium') await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   const issued = page.waitForResponse(
     (r) => r.url().endsWith('/links') && r.request().method() === 'POST',
@@ -183,7 +187,7 @@ test('プロフィールのアイコンを設定・永続化し、メンバー�
   await page.getByLabel('プロジェクト名').fill('プロフィール ' + crypto.randomUUID())
   await page.getByRole('button', { name: '作成', exact: true }).click()
   const nav = page.getByRole('navigation', { name: 'プロジェクト内' })
-  await nav.getByRole('link', { name: 'メンバー', exact: true }).click()
+  await openProjectMenuItem(page, 'メンバー')
   await expect(page.locator('.collab-person img')).toBeVisible()
   await expect(page.locator('.collab-person')).toContainText('更新した名前')
   await nav.getByRole('link', { name: 'チャット', exact: true }).click()
@@ -208,7 +212,7 @@ test('共有先では通常のプロジェクト画面とURLを使い、閲覧�
   await page.getByLabel('プロジェクト名').fill('共有画面 ' + crypto.randomUUID())
   await page.getByRole('button', { name: '作成', exact: true }).click()
   const nav = page.getByRole('navigation', { name: 'プロジェクト内' })
-  await nav.getByRole('link', { name: 'メンバー', exact: true }).click()
+  await openProjectMenuItem(page, 'メンバー')
   const response = page.waitForResponse(
     (r) => r.url().endsWith('/links') && r.request().method() === 'POST',
   )
@@ -240,6 +244,13 @@ test('共有先では通常のプロジェクト画面とURLを使い、閲覧�
   await expect(page).toHaveURL(new RegExp('/share/' + token + '/files'))
   await expect(page.getByRole('button', { name: 'アップロード', exact: true })).toHaveCount(0)
   await expect(page.locator('header.app-header').getByRole('link', { name: 'ホーム' })).toHaveCount(0)
+  await page.getByRole('banner').locator('.project-menu-trigger').click()
+  const menu = page.getByRole('menu', { name: 'プロジェクトメニュー' })
+  await expect(menu.getByRole('menuitem')).toHaveText(['概要', 'メンバー'])
+  await menu.getByRole('menuitem', { name: 'メンバー' }).click()
+  await expect(page).toHaveURL(new RegExp('/share/' + token + '/members'))
+  await openProjectMenuItem(page, '概要')
+  await expect(page).toHaveURL(new RegExp('/share/' + token + '/overview'))
 })
 
 test('共有ファイルタブからフォルダへ複数ファイルを送信、進捗、ホスト同期、閲覧専用', async ({
@@ -251,7 +262,7 @@ test('共有ファイルタブからフォルダへ複数ファイルを送信�
   await page.getByLabel('プロジェクト名').fill('共有アップロード ' + crypto.randomUUID())
   await page.getByRole('button', { name: '作成', exact: true }).click()
   const nav = page.getByRole('navigation', { name: 'プロジェクト内' })
-  await nav.getByRole('link', { name: 'メンバー', exact: true }).click()
+  await openProjectMenuItem(page, 'メンバー')
   await page.getByLabel('リンクを知っている人の権限').selectOption('editor')
   const issued = page.waitForResponse(
     (r) => r.url().endsWith('/links') && r.request().method() === 'POST',
@@ -338,7 +349,7 @@ test('送信したチャットを縦三点・長押しメニューから編集�
   await page.getByLabel('プロジェクト名').fill('チャット編集 ' + crypto.randomUUID())
   await page.getByRole('button', { name: '作成', exact: true }).click()
   const nav = page.getByRole('navigation', { name: 'プロジェクト内' })
-  await nav.getByRole('link', { name: 'メンバー', exact: true }).click()
+  await openProjectMenuItem(page, 'メンバー')
   await page.getByLabel('リンクを知っている人の権限').selectOption('editor')
   const issued = page.waitForResponse(
     (r) => r.url().endsWith('/links') && r.request().method() === 'POST',

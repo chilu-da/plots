@@ -15,7 +15,6 @@ import {
   IconContext,
   CaretRight,
   CaretLeft,
-  SquaresFour,
   Plugs,
   ChatCircle,
   Users,
@@ -66,22 +65,18 @@ applyTheme()
 const nav = { projects: 'プロジェクト', files: 'ファイル', tasks: 'タスク', notes: 'メモ' }
 const navIcons = { projects: Folder, files: FileText, tasks: CheckSquare, notes: NotePencil }
 const tabs = {
-  overview: '概要',
   files: 'ファイル',
   tasks: 'タスク',
   notes: 'メモ',
   connections: '連携',
   chat: 'チャット',
-  members: 'メンバー',
 }
 const tabIcons = {
-  overview: SquaresFour,
   files: FileText,
   tasks: CheckSquare,
   notes: NotePencil,
   connections: Plugs,
   chat: ChatCircle,
-  members: Users,
 }
 const home = '#/projects'
 const pages = [
@@ -379,7 +374,7 @@ function App({ d, shared }: { d?: Data; shared?: SharedFrame }) {
             </Icon>
           )}
           {project && !noteFrame ? (
-            <ProjectMenu key={hash} project={project} d={d} />
+            <ProjectMenu key={hash} project={project} d={d} tab={tabKey} />
           ) : frameTitle ? (
             <h1 className="frame-title" title={frameTitle}>
               <span className="project-name-text">{frameTitle}</span>

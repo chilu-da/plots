@@ -1,12 +1,23 @@
 import { useRef, useState } from 'react'
-import { Archive, ArrowUUpLeft, CaretDown, Gear, PencilSimple, Star, Trash } from '@phosphor-icons/react'
+import {
+  Archive,
+  ArrowUUpLeft,
+  CaretDown,
+  Gear,
+  PencilSimple,
+  Star,
+  Trash,
+  SquaresFour,
+  Users,
+} from '@phosphor-icons/react'
 import { DropdownMenu } from 'radix-ui'
 import { editable, isShared, save, type Data } from './data'
 import { Editor, Form, go, Input, Remove, value } from './ui'
 import { ProjectMark } from './project-appearance'
 import type { Entry } from '../shared/model'
+import { projectHref } from './shared-route'
 
-export function ProjectMenu({ project, d }: { project: Entry; d: Data }) {
+export function ProjectMenu({ project, d, tab }: { project: Entry; d: Data; tab: string }) {
   const [mode, setMode] = useState<'settings' | 'rename' | 'remove' | ''>('')
   const openingDialog = useRef(false)
   const selectDialog = (next: typeof mode) => {
@@ -20,12 +31,6 @@ export function ProjectMenu({ project, d }: { project: Entry; d: Data }) {
       <span className="project-name-text">{project.name}</span>
     </>
   )
-  if (!editable())
-    return (
-      <h1 className="frame-title" title={project.name}>
-        {title}
-      </h1>
-    )
   return (
     <>
       <h1 className="frame-title project-menu-title" title={project.name}>
@@ -38,7 +43,7 @@ export function ProjectMenu({ project, d }: { project: Entry; d: Data }) {
             <DropdownMenu.Content
               className="project-menu"
               aria-labelledby={undefined}
-              aria-label="プロジェクトの管理"
+              aria-label="プロジェクトメニュー"
               align="start"
               sideOffset={6}
               collisionPadding={12}
@@ -49,32 +54,59 @@ export function ProjectMenu({ project, d }: { project: Entry; d: Data }) {
                 }
               }}
             >
-              <DropdownMenu.Item onSelect={() => selectDialog('settings')}>
-                <Gear size={20} />
-                プロジェクト設定
+              <DropdownMenu.Item asChild>
+                <a
+                  href={projectHref(project.id, '/overview')}
+                  aria-current={tab === 'overview' ? 'page' : undefined}
+                  data-area="overview"
+                >
+                  <SquaresFour size={20} />
+                  概要
+                </a>
               </DropdownMenu.Item>
-              <DropdownMenu.Item onSelect={() => selectDialog('rename')}>
-                <PencilSimple size={20} />
-                名前を変更
+              <DropdownMenu.Item asChild>
+                <a
+                  href={projectHref(project.id, '/members')}
+                  aria-current={tab === 'members' ? 'page' : undefined}
+                  data-area="members"
+                >
+                  <Users size={20} />
+                  メンバー
+                </a>
               </DropdownMenu.Item>
-              <DropdownMenu.Item onSelect={() => void save({ ...project, star: !project.star })}>
-                <Star size={20} weight={project.star ? 'fill' : 'regular'} />
-                {project.star ? 'スターを外す' : 'スターを付ける'}
-              </DropdownMenu.Item>
-              <DropdownMenu.Item onSelect={() => void save({ ...project, archived: !project.archived })}>
-                {project.archived ? <ArrowUUpLeft size={20} /> : <Archive size={20} />}
-                {project.archived ? 'アーカイブから戻す' : 'アーカイブ'}
-              </DropdownMenu.Item>
-              {!isShared() && (
+              {editable() && (
                 <>
                   <DropdownMenu.Separator />
-                  <DropdownMenu.Item
-                    className="project-menu-danger"
-                    onSelect={() => selectDialog('remove')}
-                  >
-                    <Trash size={20} />
-                    削除
+                  <DropdownMenu.Item onSelect={() => selectDialog('settings')}>
+                    <Gear size={20} />
+                    プロジェクト設定
                   </DropdownMenu.Item>
+                  <DropdownMenu.Item onSelect={() => selectDialog('rename')}>
+                    <PencilSimple size={20} />
+                    名前を変更
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Item onSelect={() => void save({ ...project, star: !project.star })}>
+                    <Star size={20} weight={project.star ? 'fill' : 'regular'} />
+                    {project.star ? 'スターを外す' : 'スターを付ける'}
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Item
+                    onSelect={() => void save({ ...project, archived: !project.archived })}
+                  >
+                    {project.archived ? <ArrowUUpLeft size={20} /> : <Archive size={20} />}
+                    {project.archived ? 'アーカイブから戻す' : 'アーカイブ'}
+                  </DropdownMenu.Item>
+                  {!isShared() && (
+                    <>
+                      <DropdownMenu.Separator />
+                      <DropdownMenu.Item
+                        className="project-menu-danger"
+                        onSelect={() => selectDialog('remove')}
+                      >
+                        <Trash size={20} />
+                        削除
+                      </DropdownMenu.Item>
+                    </>
+                  )}
                 </>
               )}
             </DropdownMenu.Content>

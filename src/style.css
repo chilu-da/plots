@@ -1332,7 +1332,9 @@ main[data-area] .bar {
 @media (max-width: 500px) {
   .app-header[data-frame='project'] .topnav {
     display: grid;
-    grid-template-columns: repeat(7, minmax(0, 1fr));
+    grid-template-columns: none;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     gap: 0;
     padding: 0.15rem 0.1rem;
   }
@@ -1493,6 +1495,13 @@ main[data-area] .bar {
   border-radius: 8px;
   cursor: pointer;
   outline: none;
+}
+.project-menu [role='menuitem'][aria-current='page'] {
+  background: var(--muted);
+  font-weight: 550;
+}
+.project-menu [role='menuitem'][data-area] svg {
+  color: color-mix(in srgb, var(--area-color) 52%, var(--foreground));
 }
 .project-menu [role='menuitem'][data-highlighted] {
   background: var(--accent);

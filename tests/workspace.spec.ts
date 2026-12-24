@@ -238,7 +238,7 @@ test('ファイルの版管理、未接続の連携先、アーカイブと絞�
   await expect(p.getByText('GitHubは未接続です。')).toBeVisible()
   await expect(p.getByRole('link', { name: '接続設定を開く' })).toBeVisible()
   await expect(button(p, '取得')).toHaveCount(0)
-  await tab(p, '概要').click()
+  await projectAction(p, name, '概要')
   await projectAction(p, name, 'アーカイブ')
   await p.getByRole('banner').getByRole('button', { name, exact: true }).click()
   await expect(p.getByRole('menuitem', { name: 'アーカイブから戻す' })).toBeVisible()
