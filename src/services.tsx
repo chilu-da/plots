@@ -249,11 +249,17 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
           <>
             <div className="resource-heading">
               <h3>{current.name}</h3>
-              {remote && (
-                <Button variant="ghost" aria-label="連携先を更新" onClick={() => refresh((v) => v + 1)}>
-                  <ArrowClockwise />
-                </Button>
-              )}
+              {remote &&
+                (current.provider !== 'figma' ||
+                  current.target?.startsWith('https://www.figma.com/files/project/')) && (
+                  <Button
+                    variant="ghost"
+                    aria-label="連携先を更新"
+                    onClick={() => refresh((v) => v + 1)}
+                  >
+                    <ArrowClockwise />
+                  </Button>
+                )}
               {isOwner() && (
                 <Button
                   variant="ghost"
@@ -280,7 +286,11 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
             ) : (
               <>
                 {current.provider === 'figma' ? (
-                  <FigmaViewer key={current.id} connection={current} rows={all} />
+                  pending ? (
+                    <p role="status">連携先を保存中</p>
+                  ) : (
+                    <FigmaViewer key={current.id} connection={current} rows={all} />
+                  )
                 ) : (
                   <>
                     {all && groups.length > 0 && (
