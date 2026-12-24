@@ -132,6 +132,24 @@ export async function commit(c: Context, { op, base, data }: Edit) {
       const project = await get(c, data.project)
       if (!project || project.kind !== 'project' || project.deleted)
         fail(422, 'プロジェクトを復元してください。')
+      if (data.kind === 'task' && data.assigneeMentions?.length) {
+        const previous = new Set(
+          old?.project === data.project ? old.assigneeMentions?.map((r) => r.id) : [],
+        )
+        const newIds = [...new Set(data.assigneeMentions.map((r) => r.id))].filter(
+          (id) => id !== data.project && !previous.has(id),
+        )
+        if (newIds.length) {
+          const { results } = await sql(
+            c,
+            'SELECT id FROM project_members WHERE workspace=? AND project=?',
+            data.project,
+          ).all<{ id: string }>()
+          const members = new Set(results.map((r) => r.id))
+          if (newIds.some((id) => !members.has(id)))
+            fail(422, 'プロジェクトのメンバーを選択してください。')
+        }
+      }
     }
     if (data.board) {
       const board = await get(c, data.board)

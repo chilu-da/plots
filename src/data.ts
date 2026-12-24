@@ -1,3 +1,4 @@
+import { linkedGigafileFile } from '../shared/gigafile.ts'
 import Dexie, { type Table } from 'dexie'
 import { useLiveQuery } from 'dexie-react-hooks'
 import {
@@ -204,6 +205,18 @@ export async function store(drafts: Draft[], files: { hash: string; blob: Blob }
   void sync()
   return result
 }
+export async function assigneeMembers(project: string) {
+  return api<{ id: string; name: string }[]>(
+    'collab/' + (sharedData?.access ?? 'project/' + project) + '/assignees',
+  )
+}
+export async function addGigafile(url: string, project?: string, parent?: string) {
+  const metadata = await post<{ url: string; name: string }>(
+    sharedData ? 'collab/' + sharedData.access + '/gigafile' : 'files/gigafile',
+    { url },
+  )
+  return save({ id: uid(), kind: 'file', project, parent, ...metadata })
+}
 export async function addFile(
   file: File,
   project?: string,
@@ -251,6 +264,7 @@ export async function addFile(
   return (await store([data], [{ hash, blob: file }]))[0]
 }
 export async function readFile(i: Entry) {
+  if (linkedGigafileFile(i)) problem('ギガファイル便からダウンロードしてください。')
   if (!i.hash) problem('Google Driveから元のファイルを開いてください。')
   if (sharedData) {
     const res = await fetch('/api/collab/' + sharedData.access + '/file/' + i.id, {

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { linkedGigafileFile } from './gigafile.ts'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
 
@@ -98,6 +99,16 @@ export const schema = z
     priority: z.enum(['高', '中', '低']).optional(),
     due: z.iso.date().optional(),
     assignee: z.string().max(100).optional(),
+    assigneeMentions: z
+      .array(
+        z.strictObject({
+          id: idSchema,
+          start: z.int().min(0).max(100),
+          end: z.int().min(1).max(100),
+        }),
+      )
+      .max(20)
+      .optional(),
     bytes: z.int().min(0).max(maxBytes).optional(),
     hash: hashSchema.optional(),
     mime: z.string().max(150).optional(),
@@ -121,18 +132,34 @@ export const schema = z
         i.name === '削除済み' &&
         Object.keys(i).every((k) => ['id', 'kind', 'name', 'deleted', 'purged'].includes(k))
       )
+    if (
+      i.assigneeMentions?.length &&
+      (i.kind !== 'task' ||
+        !i.project ||
+        !i.assignee ||
+        i.assigneeMentions.some(
+          (r, index) =>
+            r.start >= r.end ||
+            r.end > i.assignee!.length ||
+            i.assignee![r.start] !== '@' ||
+            r.start < (i.assigneeMentions![index - 1]?.end ?? 0),
+        ))
+    )
+      return false
     if (i.kind !== 'note' && (i.noteFormat || i.noteContent !== undefined || i.board)) return false
     if (i.kind === 'project' && (i.project || i.parent)) return false
     if (i.parent && !['file', 'folder'].includes(i.kind)) return false
     if (i.kind === 'connection')
       return !!(i.project && i.provider && i.target && validService(i.provider, i.target))
     if (i.kind === 'file')
-      return linkedDriveFile(i)
-        ? validService('drive', i.target!) &&
+      return linkedGigafileFile(i)
+        ? i.bytes === undefined && !i.mime
+        : linkedDriveFile(i)
+          ? validService('drive', i.target!) &&
             i.url === driveFileURL(i.target!) &&
             i.bytes === undefined &&
             !i.mime
-        : i.bytes !== undefined && !!i.hash
+          : i.bytes !== undefined && !!i.hash
     if (i.kind === 'note' && i.noteFormat)
       return !!i.project && !i.board && !i.shape && (i.noteFormat !== 'board' || !i.noteContent)
     if (i.kind === 'note')

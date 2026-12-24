@@ -404,3 +404,53 @@ test('送信したチャットを縦三点・長押しメニューから編集�
   await expect(peer.getByRole('menuitem', { name: '削除', exact: true })).toHaveCount(0)
   await peer.close()
 })
+
+test('長いチャット履歴を独立してスクロールし、入力欄を固定する', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('button', { name: '新規作成', exact: true }).click()
+  await page.getByLabel('プロジェクト名').fill('チャット履歴 ' + crypto.randomUUID())
+  await page.getByRole('button', { name: '作成', exact: true }).click()
+  const batch = Array.from({ length: 40 }, (_, i) => ({
+    id: crypto.randomUUID(),
+    cursor: i + 1,
+    name: 'メンバー',
+    body: 'メッセージ ' + (i + 1),
+    mentions: [],
+    created: Date.now(),
+    mine: false,
+  }))
+  await page.route('**/api/collab/**/messages?after=*', (route) =>
+    route.fulfill({
+      json: new URL(route.request().url()).searchParams.get('after') === '0' ? batch : [],
+    }),
+  )
+  await page
+    .getByRole('navigation', { name: 'プロジェクト内' })
+    .getByRole('link', { name: 'チャット', exact: true })
+    .click()
+  const history = page.getByRole('region', { name: 'チャット履歴' })
+  await expect(history.locator('.collab-message')).toHaveCount(40)
+  await expect
+    .poll(() => history.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop))
+    .toBeLessThan(4)
+  const composer = page.getByLabel('メッセージ', { exact: true })
+  await expect(composer).toBeInViewport()
+  const before = await composer.boundingBox()
+  const headerBefore = await page.locator('.app-header').boundingBox()
+  const area = await history.boundingBox()
+  await page.mouse.move(area!.x + area!.width / 2, area!.y + area!.height / 2)
+  await page.mouse.wheel(0, -10000)
+  await expect.poll(() => history.evaluate((el) => el.scrollTop)).toBe(0)
+  expect(
+    await page.evaluate(() => document.scrollingElement!.scrollHeight <= innerHeight + 1),
+  ).toBeTruthy()
+  expect(await page.evaluate(() => window.scrollY)).toBe(0)
+  expect((await page.locator('.app-header').boundingBox())!.y).toBeCloseTo(headerBefore!.y, 0)
+  await history.evaluate((el) => {
+    el.scrollTop = 0
+  })
+  await expect.poll(() => history.evaluate((el) => el.scrollTop)).toBe(0)
+  await expect(history.getByText('メッセージ 1', { exact: true })).toBeInViewport()
+  await expect(composer).toBeInViewport()
+  expect((await composer.boundingBox())!.y).toBeCloseTo(before!.y, 0)
+})

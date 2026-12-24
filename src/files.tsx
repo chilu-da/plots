@@ -9,10 +9,12 @@ import {
   Trash,
   CaretRight,
   ArrowSquareOut,
+  LinkSimple,
 } from '@phosphor-icons/react'
 import {
   api,
   addFile,
+  addGigafile,
   editable,
   canUpload,
   isShared,
@@ -24,6 +26,7 @@ import {
   type Data,
 } from './data'
 import { type Entry, maxBytes, linkedDriveFile } from '../shared/model'
+import { gigafileURL, linkedGigafileFile } from '../shared/gigafile'
 import {
   date,
   Actions,
@@ -33,6 +36,7 @@ import {
   Empty,
   Form,
   Icon,
+  Input,
   link,
   matches,
   Remove,
@@ -69,6 +73,18 @@ export function Picture({ file }: { file: Entry }) {
   ) : null
 }
 function Preview({ i, close }: { i: Entry; close: () => void }) {
+  if (linkedGigafileFile(i))
+    return (
+      <DetailPane title={i.name} onClose={close}>
+        <span>プレビューは利用できません。</span>
+        <Button asChild>
+          <a href={i.url} target="_blank" rel="noreferrer">
+            <DownloadSimple />
+            ダウンロード
+          </a>
+        </Button>
+      </DetailPane>
+    )
   if (linkedDriveFile(i))
     return (
       <DetailPane title={i.name} onClose={close}>
@@ -282,6 +298,8 @@ export function Files({
     [errors, show] = useState<string[]>([])
   const input = useRef<HTMLInputElement>(null)
   const uploading = useRef(false)
+  const linking = useRef(false)
+  const [linkBusy, setLinkBusy] = useState(false)
   const [replace, setReplace] = useState<Entry>()
   function open(id: string) {
     const [path, query] = location.hash.split('?')
@@ -350,6 +368,44 @@ export function Files({
     uploading.current = false
     setReplace(undefined)
   }
+  async function addLink(text: string) {
+    const url = gigafileURL(text)
+    if (!url) problem('ギガファイル便の共有URLを入力してください。')
+    if (!editable() || linking.current) return
+    const exists = available(d).find(
+      (i) => linkedGigafileFile(i) && i.url === url && i.project === scope && i.parent === folder?.id,
+    )
+    if (exists) {
+      query('')
+      open(exists.id)
+      return
+    }
+    linking.current = true
+    setLinkBusy(true)
+    try {
+      await addGigafile(url, scope, folder?.id)
+      query('')
+      pick([])
+      show([])
+    } finally {
+      linking.current = false
+      setLinkBusy(false)
+    }
+  }
+  // Paste directly into the file tab. Never intercept ordinary text input or other dialogs.
+  useEffect(() => {
+    function paste(e: ClipboardEvent) {
+      if (!editable() || e.defaultPrevented || document.querySelector('[role="dialog"]')) return
+      if (e.target instanceof Element && e.target.closest('input, textarea, [contenteditable="true"]'))
+        return
+      const url = gigafileURL(e.clipboardData?.getData('text/plain') || '')
+      if (!url) return
+      e.preventDefault()
+      void addLink(url).catch((error) => show([message(error)]))
+    }
+    document.addEventListener('paste', paste)
+    return () => document.removeEventListener('paste', paste)
+  })
   const reset = () => pick([])
   return (
     <section
@@ -377,6 +433,9 @@ export function Files({
           />
           {editable() && (
             <div className="tools ml-auto">
+              <Icon label="リンクから追加" disabled={linkBusy} onClick={() => set('gigafile')}>
+                <LinkSimple />
+              </Icon>
               <Icon label="フォルダを作成" onClick={() => set('folder')}>
                 <FolderPlus />
               </Icon>
@@ -489,7 +548,9 @@ export function Files({
                   )}
                   <small>
                     {!p && context(i, d) + '　'}
-                    {i.kind === 'file' && (linkedDriveFile(i) ? 'Google Drive' : size(i.bytes!))}{' '}
+                    {i.kind === 'file' &&
+                      !linkedGigafileFile(i) &&
+                      (linkedDriveFile(i) ? 'Google Drive' : size(i.bytes!))}{' '}
                     {pending?.error && '未送信'}
                   </small>
                   {pending?.progress !== undefined && !pending.error && (
@@ -504,7 +565,18 @@ export function Files({
                 <div className="tools gap-0">
                   {i.kind === 'file' && (
                     <>
-                      {linkedDriveFile(i) ? (
+                      {linkedGigafileFile(i) ? (
+                        <Button asChild size="icon" variant="ghost">
+                          <a
+                            href={i.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            aria-label={i.name + 'をダウンロード'}
+                          >
+                            <DownloadSimple />
+                          </a>
+                        </Button>
+                      ) : linkedDriveFile(i) ? (
                         <Button asChild size="icon" variant="ghost">
                           <a
                             href={i.url}
@@ -547,6 +619,32 @@ export function Files({
               </div>
             )
           })
+        )}
+        {linkBusy && <progress className="upload-progress" aria-label="ファイルを追加中" />}
+        {mode === 'gigafile' && (
+          <Form
+            title="リンクから追加"
+            action="追加"
+            close={() => set('')}
+            submit={async (f) => addLink(value(f, 'url'))}
+          >
+            <label>
+              ギガファイル便の共有URL
+              <Input
+                name="url"
+                type="url"
+                required
+                autoFocus
+                onPaste={(e) => {
+                  const url = gigafileURL(e.clipboardData.getData('text/plain'))
+                  if (!url) return
+                  e.preventDefault()
+                  set('')
+                  void addLink(url).catch((error) => show([message(error)]))
+                }}
+              />
+            </label>
+          </Form>
         )}
         {mode === 'folder' && (
           <Editor

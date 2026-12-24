@@ -43,6 +43,15 @@ function StateMark({ value }: { value: Entry['state'] }) {
     </span>
   )
 }
+const priorityMarks = { 高: 'high', 中: 'medium', 低: 'low' } as const
+function PriorityMark({ value }: { value: Entry['priority'] }) {
+  if (!value) return <span>—</span>
+  return (
+    <span className="priority-mark" data-tone={priorityMarks[value]} aria-label={'優先度 ' + value}>
+      {value}
+    </span>
+  )
+}
 export const context = (i: Entry, d: Data) => (i.project ? d.map.get(i.project)?.name : '受信箱')
 export function Projects({ d, notes = false }: { d: Data; notes?: boolean }) {
   const [filter, select] = useFilter('projects' + notes, '通常')
@@ -225,7 +234,7 @@ export function Tasks({ d, p, selected }: { d: Data; p?: Entry; selected: string
                 </div>
               </div>
               <StateMark value={i.state} />
-              <span>{i.priority}</span>
+              <PriorityMark value={i.priority} />
               <time>{i.due?.replaceAll('-', '/') || '—'}</time>
               <span>{i.assignee || '—'}</span>
               <Actions i={i} d={d} />

@@ -1,6 +1,7 @@
 import { enabled as gasEnabled, gasState, gasStorage, completeCacheSQL, markGasEntry } from './gas.ts'
 import { listResources, selectedDriveFile } from './resources.ts'
 import { Hono } from 'hono'
+import { gigafileMetadata } from './gigafile.ts'
 import { bodyLimit } from 'hono/body-limit'
 import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
@@ -90,6 +91,11 @@ export function api<E extends object>(auth: (req: Request, env: E) => Promise<Co
       ),
     ),
   )
+  app.post('/api/files/gigafile', async (c) => {
+    writable(c.var.session)
+    const { url } = z.strictObject({ url: z.string().max(2000) }).parse(await c.req.json())
+    return c.json(await gigafileMetadata(url))
+  })
   app.post('/api/changes', async (c) => {
     const s = c.var.session
     const change = await commit(s, editSchema.parse(await c.req.json()))

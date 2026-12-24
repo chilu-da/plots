@@ -1,4 +1,12 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type PointerEvent } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useId,
+  useRef,
+  useState,
+  type FormEvent,
+  type PointerEvent,
+} from 'react'
 import { flushSync } from 'react-dom'
 import {
   LinkSimple,
@@ -428,6 +436,9 @@ export function Chat({ access, state }: { access: string; state: State }) {
   const hold = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
     pointerStart = useRef({ x: 0, y: 0 }),
     cursor = useRef(0),
+    chatPane = useRef<HTMLElement>(null),
+    historyPane = useRef<HTMLDivElement>(null),
+    followLatest = useRef(true),
     fileInput = useRef<HTMLInputElement>(null),
     editor = useRef<HTMLTextAreaElement>(null),
     composing = useRef(false),
@@ -460,6 +471,39 @@ export function Chat({ access, state }: { access: string; state: State }) {
       document.removeEventListener('keydown', key)
     }
   }, [])
+  useLayoutEffect(() => {
+    const pane = chatPane.current
+    const root = pane?.closest<HTMLElement>('#root')
+    if (!root) return
+    const viewport = window.visualViewport
+    const resize = () => {
+      root.style.setProperty('--chat-viewport-height', (viewport?.height ?? window.innerHeight) + 'px')
+      root.style.setProperty('--chat-viewport-top', (viewport?.offsetTop ?? 0) + 'px')
+      if (followLatest.current && historyPane.current)
+        historyPane.current.scrollTop = historyPane.current.scrollHeight
+    }
+    resize()
+    window.addEventListener('resize', resize)
+    viewport?.addEventListener('resize', resize)
+    viewport?.addEventListener('scroll', resize)
+    const observer = new ResizeObserver(() => {
+      if (followLatest.current && historyPane.current)
+        historyPane.current.scrollTop = historyPane.current.scrollHeight
+    })
+    if (historyPane.current) observer.observe(historyPane.current)
+    return () => {
+      window.removeEventListener('resize', resize)
+      viewport?.removeEventListener('resize', resize)
+      viewport?.removeEventListener('scroll', resize)
+      observer.disconnect()
+      root.style.removeProperty('--chat-viewport-height')
+      root.style.removeProperty('--chat-viewport-top')
+    }
+  }, [access])
+  useLayoutEffect(() => {
+    const list = historyPane.current
+    if (list && followLatest.current) list.scrollTop = list.scrollHeight
+  }, [messages, loaded])
   const merge = (batch: ProjectMessage[]) => {
     set((old) => {
       const map = new Map(old.map((m) => [m.id, m]))
@@ -486,6 +530,7 @@ export function Chat({ access, state }: { access: string; state: State }) {
   }
   useEffect(() => {
     cursor.current = 0
+    followLatest.current = true
     set([])
     setLoaded(false)
     void pull()
@@ -665,6 +710,7 @@ export function Chat({ access, state }: { access: string; state: State }) {
       annotate(undefined)
       attach(undefined)
       if (fileInput.current) fileInput.current.value = ''
+      followLatest.current = true
       await pull()
     } catch (e) {
       fail(errorText(e))
@@ -675,8 +721,22 @@ export function Chat({ access, state }: { access: string; state: State }) {
     }
   }
   return (
-    <section className="collab-pane collab-chat">
-      <div className="collab-messages">
+    <section ref={chatPane} className="collab-pane collab-chat">
+      <div
+        ref={historyPane}
+        className="collab-messages"
+        aria-label="チャット履歴"
+        role="region"
+        tabIndex={0}
+        onScroll={(e) => {
+          const list = e.currentTarget
+          followLatest.current = list.scrollHeight - list.scrollTop - list.clientHeight < 64
+        }}
+        onLoadCapture={() => {
+          if (historyPane.current && followLatest.current)
+            historyPane.current.scrollTop = historyPane.current.scrollHeight
+        }}
+      >
         {!loaded && !error && <small role="status">読み込み中</small>}
         {loaded && !messages.some((m) => !m.deleted) && !writable && (
           <Empty>メッセージはありません</Empty>

@@ -12,6 +12,8 @@ import {
 } from '@phosphor-icons/react'
 import { Button } from './components/ui/button'
 import { ProjectAppearance } from './project-appearance'
+import { AssigneeInput } from './assignee'
+import type { DraftReference } from './chat-mentions'
 import { Dialog, DialogContent, DialogTitle } from './components/ui/dialog'
 import { Input } from './components/ui/input'
 import { Textarea } from './components/ui/textarea'
@@ -259,6 +261,15 @@ export function Editor({
   after?: (i: Entry) => void
 }) {
   const { kind } = item
+  const [taskProject, setTaskProject] = useState(item.project || '')
+  const [assignee, setAssignee] = useState(item.assignee || '')
+  const [assigneeRefs, setAssigneeRefs] = useState<DraftReference[]>(() =>
+    (item.assigneeMentions || []).map((r) => ({
+      ...r,
+      kind: 'person',
+      name: (item.assignee || '').slice(r.start + 1, r.end),
+    })),
+  )
   const label = {
     project: 'プロジェクト名',
     task: 'タスク名',
@@ -288,8 +299,16 @@ export function Editor({
             state: value(f, 'state'),
             priority: value(f, 'priority'),
             due: value(f, 'due') || undefined,
-            assignee: value(f, 'assignee'),
-            project: value(f, 'project') || undefined,
+            assignee: assignee.trim(),
+            assigneeMentions:
+              taskProject && assigneeRefs.length
+                ? assigneeRefs.map(({ id, start, end }) => ({
+                    id,
+                    start: start - (assignee.length - assignee.trimStart().length),
+                    end: end - (assignee.length - assignee.trimStart().length),
+                  }))
+                : undefined,
+            project: taskProject || undefined,
           })
         if (kind === 'project') i.state = value(f, 'state') as Item['state']
         if (f.has('projectIcon')) {
@@ -321,7 +340,14 @@ export function Editor({
           {kind === 'task' && (
             <label>
               プロジェクト
-              <select name="project" defaultValue={item.project || ''}>
+              <select
+                name="project"
+                value={taskProject}
+                onChange={(e) => {
+                  setTaskProject(e.target.value)
+                  setAssigneeRefs([])
+                }}
+              >
                 {!isShared() && <option value="">受信箱</option>}
                 {available(d)
                   .filter((i) => i.kind === 'project')
@@ -364,7 +390,15 @@ export function Editor({
               </label>
               <label>
                 担当者
-                <Input name="assignee" maxLength={100} defaultValue={item.assignee} />
+                <AssigneeInput
+                  project={taskProject}
+                  body={assignee}
+                  refs={assigneeRefs}
+                  change={(body, refs) => {
+                    setAssignee(body)
+                    setAssigneeRefs(refs)
+                  }}
+                />
               </label>
             </div>
           )}

@@ -340,3 +340,37 @@ test('完全削除: 所有者のみ、複数選択、配下と履歴を削除し
   }
   assert.equal((await get(ctx, keep.id))?.name, keep.name)
 })
+
+test('担当者メンションは自由記述と共存し、プロジェクト内のIDだけを新規登録できる', async (t) => {
+  const { ctx } = setup(t)
+  const p = project()
+  await commit(ctx, edit(p))
+  const task: Item = {
+    id: uid(),
+    kind: 'task',
+    project: p.id,
+    name: '確認',
+    assignee: '制作 @担当',
+    assigneeMentions: [{ id: p.id, start: 3, end: 6 }],
+  }
+  assert.equal(schema.safeParse(task).success, true)
+  await commit(ctx, edit(task))
+  assert.deepEqual((await get(ctx, task.id))?.assigneeMentions, task.assigneeMentions)
+  await assert.rejects(
+    commit(
+      ctx,
+      edit(
+        {
+          ...task,
+          assigneeMentions: [{ id: uid(), start: 3, end: 6 }],
+        },
+        1,
+      ),
+    ),
+    { status: 422 },
+  )
+  assert.equal(
+    schema.safeParse({ ...task, assigneeMentions: [{ id: p.id, start: 0, end: 2 }] }).success,
+    false,
+  )
+})

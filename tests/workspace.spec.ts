@@ -363,3 +363,62 @@ test('ゴミ箱で複数選択、一括完全削除、確認キャンセル、�
   await expect(fresh.getByText('条件に合う項目はありません')).toBeVisible()
   await fresh.close()
 })
+
+test('ギガファイル便の貼り付けで参照ファイルを追加し、再訪・ダウンロード操作に対応する', async ({
+  page: p,
+}) => {
+  await create(p, '外部ファイル ' + crypto.randomUUID())
+  await tab(p, 'ファイル').click()
+  const url = 'https://123.gigafile.nu/1227-0123456789abcdef'
+  let binary = 0
+  await p.route('**/api/blobs/**', async (route) => {
+    binary++
+    await route.abort()
+  })
+  await p.route('**/api/files/gigafile', (route) =>
+    route.fulfill({ json: { url, name: '配布資料.zip' } }),
+  )
+  await button(p, 'リンクから追加').click()
+  const field = p.getByLabel('ギガファイル便の共有URL')
+  await field.fill(url)
+  await field.evaluate((el, url) => {
+    const data = new DataTransfer()
+    data.setData('text/plain', url)
+    el.dispatchEvent(
+      new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }),
+    )
+  }, url)
+  await expect(button(p, '配布資料.zip')).toBeVisible()
+  await expect(p.getByRole('dialog')).toHaveCount(0)
+  await expect(p.getByRole('link', { name: '配布資料.zipをダウンロード' })).toHaveAttribute('href', url)
+  await button(p, '配布資料.zip').click()
+  await expect(p.getByText('プレビューは利用できません。')).toBeVisible()
+  await expect(p.getByRole('link', { name: 'ダウンロード', exact: true })).toHaveAttribute('href', url)
+  await synced(p)
+  await p.reload()
+  await expect(p.getByText('プレビューは利用できません。')).toBeVisible()
+  expect(binary).toBe(0)
+})
+
+test('タスク担当者は自由記述とメンバーメンションを併用でき、色付きの状態・優先度を表示する', async ({
+  page: p,
+}) => {
+  await create(p, '担当者 ' + crypto.randomUUID())
+  await tab(p, 'タスク').click()
+  const project = new URL(p.url()).hash.split('/')[2]
+  const member = { id: project, name: '田中' }
+  await p.route('**/api/collab/**/assignees', (route) => route.fulfill({ json: [member] }))
+  await button(p, 'タスクを追加').click()
+  await p.getByLabel('タスク名').fill('資料確認')
+  await p.getByLabel('担当者', { exact: true }).fill('制作チーム @田')
+  await p.getByRole('option', { name: '田中' }).click()
+  await expect(p.getByLabel('担当者', { exact: true })).toHaveValue('制作チーム @田中 ')
+  await button(p, '作成').click()
+  const task = p.locator('.task.row').filter({ hasText: '資料確認' })
+  await expect(task).toContainText('制作チーム @田中')
+  await expect(task.locator('.state-mark')).toHaveAttribute('data-tone', 'neutral')
+  await expect(task.locator('.priority-mark')).toHaveAttribute('data-tone', 'medium')
+  await synced(p)
+  await p.reload()
+  await expect(task).toContainText('制作チーム @田中')
+})

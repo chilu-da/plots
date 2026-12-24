@@ -1,4 +1,6 @@
 import { Hono } from 'hono'
+import { linkedGigafileFile } from '../shared/gigafile.ts'
+import { gigafileMetadata } from './gigafile.ts'
 import { HTTPException } from 'hono/http-exception'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
@@ -336,6 +338,22 @@ export function collaboration<E extends object>(
     c.set('access', { s, project, actor, role, invite, member })
     await next()
   })
+  app.get('/:mode/:id/assignees', async (c) => {
+    const a = c.var.access
+    canWrite(a)
+    const ownerName =
+      (
+        await sql(
+          a.s,
+          'SELECT name FROM profile_names WHERE workspace=? AND subject=?',
+          ownerSubject(a),
+        ).first<{ name: string }>()
+      )?.name || '所有者'
+    return c.json([
+      { id: a.project.id, name: ownerName },
+      ...(await listMembers(a)).map(({ id, name }) => ({ id, name })),
+    ])
+  })
   app.get('/:mode/:id/state', async (c) => {
     const a = c.var.access
     return c.json({
@@ -566,6 +584,11 @@ export function collaboration<E extends object>(
     if (!updated.meta.changes) fail(409, '転送が競合しました。再試行してください。')
     return c.json({ next, done: false })
   })
+  app.post('/:mode/:id/gigafile', async (c) => {
+    canWrite(c.var.access)
+    const { url } = z.strictObject({ url: z.string().max(2000) }).parse(await c.req.json())
+    return c.json(await gigafileMetadata(url))
+  })
   app.post('/:mode/:id/edit', async (c) => {
     const a = c.var.access
     canWrite(a)
@@ -580,11 +603,12 @@ export function collaboration<E extends object>(
       fail(403, '共有範囲外の変更はできません。')
     if (
       d.kind === 'file' &&
-      (!old ||
-        old.hash !== d.hash ||
-        old.bytes !== d.bytes ||
-        old.target !== d.target ||
-        old.url !== d.url)
+      ((!old && !linkedGigafileFile(d)) ||
+        (old &&
+          (old.hash !== d.hash ||
+            old.bytes !== d.bytes ||
+            old.target !== d.target ||
+            old.url !== d.url)))
     )
       fail(403, 'ファイル本体の差し替えはできません。')
     return c.json(
