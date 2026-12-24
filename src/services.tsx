@@ -3,17 +3,18 @@ import { useEffect, useRef, useState } from 'react'
 import {
   ArrowClockwise,
   ArrowSquareOut,
+  FilePlus,
   CaretRight,
   GearSix,
   LinkBreak,
   NotePencil,
   Plus,
 } from '@phosphor-icons/react'
-import { services, uid, type Entry } from '../shared/model'
+import { services, uid, driveFileURL, linkedDriveFile, type Entry } from '../shared/model'
 import { match, type Remote } from '../shared/service'
 import type { Service, ServiceDetail } from '../shared/resources'
 import { type Data, session, isOwner, post, message, save } from './data'
-import { available, Button, Form, date } from './ui'
+import { available, Button, Form, date, link } from './ui'
 import { DetailPane } from './side-detail'
 import { providerIcons, ResourcePicker, settingsURL } from './resource-picker'
 import './resource-style.css'
@@ -213,6 +214,31 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
       submit(false)
     }
   }
+  const foundFile =
+    current?.provider === 'drive' &&
+    available(d).find((i) => linkedDriveFile(i) && i.project === p.id && i.target === current.target)
+  async function addDriveFile(r: Remote) {
+    if (current?.provider !== 'drive' || !current.target || r.type !== 'ファイル' || saving || foundFile)
+      return
+    submit(true)
+    show('')
+    try {
+      const [i] = await save({
+        kind: 'file',
+        project: p.id,
+        id: uid(),
+        name: r.label.slice(0, 255),
+        provider: 'drive',
+        target: current.target,
+        url: driveFileURL(current.target),
+      })
+      location.hash = link(i)
+    } catch (e) {
+      show(message(e))
+    } finally {
+      submit(false)
+    }
+  }
   return (
     <div className={'split-view' + (selected ? ' has-detail' : '')}>
       <div className="split-primary">
@@ -353,6 +379,22 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
             deploys={deploys}
             onMerge={(row) => ask({ row, i: current, op: uid() })}
           />
+          {isOwner() &&
+            current.provider === 'drive' &&
+            selected.type === 'ファイル' &&
+            (foundFile ? (
+              <Button asChild variant="secondary">
+                <a href={link(foundFile)}>
+                  <FilePlus />
+                  ファイルを表示
+                </a>
+              </Button>
+            ) : (
+              <Button variant="secondary" disabled={saving} onClick={() => void addDriveFile(selected)}>
+                <FilePlus />
+                ファイルに追加
+              </Button>
+            ))}
           {isOwner() && selected.url && (
             <Button variant="secondary" disabled={saving} onClick={() => void addNote(selected)}>
               <NotePencil />

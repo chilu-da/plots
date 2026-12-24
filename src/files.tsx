@@ -8,6 +8,7 @@ import {
   FileArrowUp,
   Trash,
   CaretRight,
+  ArrowSquareOut,
 } from '@phosphor-icons/react'
 import {
   api,
@@ -22,7 +23,7 @@ import {
   problem,
   type Data,
 } from './data'
-import { type Entry, maxBytes } from '../shared/model'
+import { type Entry, maxBytes, linkedDriveFile } from '../shared/model'
 import {
   date,
   Actions,
@@ -44,7 +45,7 @@ import { context } from './lists'
 import { DetailPane } from './side-detail'
 
 export function picture(file: Entry) {
-  return /^image\/(jpeg|png|gif|webp|avif)$/.test(file.mime || '')
+  return !!file.hash && /^image\/(jpeg|png|gif|webp|avif)$/.test(file.mime || '')
 }
 export function Picture({ file }: { file: Entry }) {
   const [url, set] = useState('')
@@ -68,6 +69,20 @@ export function Picture({ file }: { file: Entry }) {
   ) : null
 }
 function Preview({ i, close }: { i: Entry; close: () => void }) {
+  if (linkedDriveFile(i))
+    return (
+      <DetailPane title={i.name} onClose={close}>
+        <Button asChild variant="secondary">
+          <a href={i.url} target="_blank" rel="noreferrer">
+            <ArrowSquareOut />
+            Google Driveで開く
+          </a>
+        </Button>
+      </DetailPane>
+    )
+  return <BlobPreview i={i} close={close} />
+}
+function BlobPreview({ i, close }: { i: Entry; close: () => void }) {
   const [text, set] = useState<string>()
   const [versions, setVersions] = useState<Entry[]>([])
   const [error, show] = useState('')
@@ -452,7 +467,8 @@ export function Files({
                   )}
                   <small>
                     {!p && context(i, d) + '　'}
-                    {i.kind === 'file' && size(i.bytes!)} {pending?.error && '未送信'}
+                    {i.kind === 'file' && (linkedDriveFile(i) ? 'Google Drive' : size(i.bytes!))}{' '}
+                    {pending?.error && '未送信'}
                   </small>
                   {pending?.progress !== undefined && !pending.error && (
                     <progress
@@ -466,25 +482,40 @@ export function Files({
                 <div className="tools gap-0">
                   {i.kind === 'file' && (
                     <>
-                      <Icon
-                        label={i.name + 'をダウンロード'}
-                        onClick={() => readFile(i).then((b) => download(b, i.name))}
-                      >
-                        <DownloadSimple />
-                      </Icon>
-                      {canUpload() && (
-                        <Icon
-                          label="新しい版をアップロード"
-                          onClick={() => {
-                            setReplace(i)
-                            if (input.current) {
-                              input.current.multiple = false
-                              input.current.click()
-                            }
-                          }}
-                        >
-                          <FileArrowUp />
-                        </Icon>
+                      {linkedDriveFile(i) ? (
+                        <Button asChild size="icon" variant="ghost">
+                          <a
+                            href={i.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            aria-label={i.name + 'をGoogle Driveで開く'}
+                          >
+                            <ArrowSquareOut />
+                          </a>
+                        </Button>
+                      ) : (
+                        <>
+                          <Icon
+                            label={i.name + 'をダウンロード'}
+                            onClick={() => readFile(i).then((b) => download(b, i.name))}
+                          >
+                            <DownloadSimple />
+                          </Icon>
+                          {canUpload() && (
+                            <Icon
+                              label="新しい版をアップロード"
+                              onClick={() => {
+                                setReplace(i)
+                                if (input.current) {
+                                  input.current.multiple = false
+                                  input.current.click()
+                                }
+                              }}
+                            >
+                              <FileArrowUp />
+                            </Icon>
+                          )}
+                        </>
                       )}
                     </>
                   )}

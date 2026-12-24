@@ -97,3 +97,52 @@ test('Apps Script の接続と初回同期を分けて表示し、停止・再�
   await expect(p.getByText('接続済み・初回の自動同期待ち')).toBeVisible()
   expect(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
+
+test('Drive連携の個別ファイルを元データを複製せずファイル一覧に追加する', async ({ page: p }) => {
+  await p.route('**/api/session', async (r) => {
+    const original = await r.fetch()
+    await r.fulfill({ json: { ...(await original.json()), storage: 'gas', connections: ['drive'] } })
+  })
+  await p.route('**/api/resources/drive', (r) =>
+    r.fulfill({
+      json: { items: [{ name: '資料.pdf', target: 'drive-file-test', detail: 'ファイル' }] },
+    }),
+  )
+  await p.route(/\/api\/services\/[a-f0-9-]+$/, (r) =>
+    r.fulfill({
+      json: [
+        { label: '資料.pdf', type: 'ファイル', url: 'https://drive.google.com/open?id=drive-file-test' },
+      ],
+    }),
+  )
+  let blobTransfers = 0
+  await p.route('**/api/blobs/**', (r) => {
+    blobTransfers++
+    return r.continue()
+  })
+  await p.goto('/')
+  await p.getByRole('button', { name: '新規作成', exact: true }).click()
+  await p.getByLabel('プロジェクト名').fill('Drive個別ファイル ' + crypto.randomUUID())
+  await p.getByRole('button', { name: '作成', exact: true }).click()
+  const nav = p.getByRole('navigation', { name: 'プロジェクト内' })
+  await nav.getByRole('link', { name: '連携', exact: true }).click()
+  await p.getByRole('link', { name: '連携先を追加' }).click()
+  await p.getByRole('link', { name: 'Google Drive', exact: true }).click()
+  await p.getByRole('button', { name: '資料.pdfを追加' }).click()
+  await p.locator('.resource-list').getByRole('link', { name: '資料.pdf' }).click()
+  await expect(p.getByRole('button', { name: 'メモに追加' })).toBeVisible()
+  await p.getByRole('button', { name: 'ファイルに追加' }).click()
+  await expect(nav.getByRole('link', { name: 'ファイル', exact: true })).toHaveAttribute(
+    'aria-current',
+    'page',
+  )
+  await expect(p.getByRole('button', { name: '資料.pdf', exact: true })).toBeVisible()
+  await expect(p.locator('.notice')).toHaveCount(0)
+  await p.reload()
+  await p.getByRole('button', { name: '資料.pdf', exact: true }).click()
+  await expect(p.getByRole('link', { name: 'Google Driveで開く', exact: true })).toHaveAttribute(
+    'href',
+    'https://drive.google.com/open?id=drive-file-test',
+  )
+  expect(blobTransfers).toBe(0)
+})

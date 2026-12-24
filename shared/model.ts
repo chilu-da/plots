@@ -63,6 +63,14 @@ export function validService(provider: string, value: string) {
     )
   return /^[a-z0-9][a-z0-9_-]{0,62}$/.test(value)
 }
+export const driveFileURL = (target: string) =>
+  'https://drive.google.com/open?id=' + encodeURIComponent(target)
+export const linkedDriveFile = (i: {
+  kind: string
+  provider?: string
+  target?: string
+  hash?: string
+}) => i.kind === 'file' && i.provider === 'drive' && !!i.target && !i.hash
 const coord = z.number().finite().min(-1000000).max(1000000)
 const dimension = z.number().min(48).max(6000)
 export const schema = z
@@ -111,7 +119,13 @@ export const schema = z
     if (i.parent && !['file', 'folder'].includes(i.kind)) return false
     if (i.kind === 'connection')
       return !!(i.project && i.provider && i.target && validService(i.provider, i.target))
-    if (i.kind === 'file') return i.bytes !== undefined && !!i.hash
+    if (i.kind === 'file')
+      return linkedDriveFile(i)
+        ? validService('drive', i.target!) &&
+            i.url === driveFileURL(i.target!) &&
+            i.bytes === undefined &&
+            !i.mime
+        : i.bytes !== undefined && !!i.hash
     if (i.kind === 'note' && i.noteFormat)
       return !!i.project && !i.board && !i.shape && (i.noteFormat !== 'board' || !i.noteContent)
     if (i.kind === 'note')

@@ -394,7 +394,14 @@ export function collaboration<E extends object>(
       (d.kind === 'project' ? d.id !== a.project.id || d.deleted : d.project !== a.project.id)
     )
       fail(403, '共有範囲外の変更はできません。')
-    if (d.kind === 'file' && (!old || old.hash !== d.hash || old.bytes !== d.bytes))
+    if (
+      d.kind === 'file' &&
+      (!old ||
+        old.hash !== d.hash ||
+        old.bytes !== d.bytes ||
+        old.target !== d.target ||
+        old.url !== d.url)
+    )
       fail(403, 'ファイル本体の差し替えはできません。')
     return c.json(
       await commit(
@@ -501,7 +508,7 @@ export function collaboration<E extends object>(
   app.get('/:mode/:id/file/:file', async (c) => {
     const a = c.var.access,
       f = await item(a, idSchema.parse(c.req.param('file')))
-    if (f.kind !== 'file') unavailable()
+    if (f.kind !== 'file' || !f.hash) unavailable()
     const info = await blobInfo(a.s, f.hash!)
     if (!info) unavailable()
     const res = await (await storage(a, info.location)).read(info.location)

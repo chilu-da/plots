@@ -218,6 +218,7 @@ export async function addFile(file: File, project?: string, parent?: string, rep
   return (await store([data], [{ hash, blob: file }]))[0]
 }
 export async function readFile(i: Entry) {
+  if (!i.hash) problem('Google Driveから元のファイルを開いてください。')
   if (sharedData) {
     const res = await fetch('/api/collab/' + sharedData.access + '/file/' + i.id, {
       cache: 'no-store',

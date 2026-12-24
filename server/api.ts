@@ -93,7 +93,7 @@ export function api<E extends object>(auth: (req: Request, env: E) => Promise<Co
   app.post('/api/changes', async (c) => {
     const s = c.var.session
     const change = await commit(s, editSchema.parse(await c.req.json()))
-    if (change.item.kind === 'file' && !change.item.deleted)
+    if (change.item.kind === 'file' && change.item.hash && !change.item.deleted)
       await markGasEntry(s, change.item.id, change.item.hash!)
     return c.json(change)
   })

@@ -285,3 +285,27 @@ test('Drive の連携を始めると認可 URL を受け取り、同意前は未
     local.every((p: { ready: boolean; restriction?: string }) => !p.ready && p.restriction === 'local'),
   )
 })
+
+test('Drive参照ファイルは元の権限を維持し、バイナリ登録なしで名前変更・移動できる', async (t) => {
+  const { ctx, request } = setup(t)
+  const p = project()
+  await commit(ctx, edit(p))
+  const f: Item = {
+    kind: 'file',
+    id: uid(),
+    project: p.id,
+    name: 'Drive資料',
+    provider: 'drive',
+    target: 'drive-test',
+    url: 'https://drive.google.com/open?id=drive-test',
+  }
+  assert.equal(schema.safeParse(f).success, true)
+  assert.equal(schema.safeParse({ ...f, url: 'https://example.com/' }).success, false)
+  assert.equal(schema.safeParse({ ...f, provider: undefined, target: undefined }).success, false)
+  assert.equal((await request('/api/changes', 'POST', JSON.stringify(edit(f)))).status, 200)
+  const folder: Item = { kind: 'folder', name: '資料', id: uid(), project: p.id }
+  await commit(ctx, edit(folder))
+  await commit(ctx, edit({ ...f, name: '更新', parent: folder.id }, 1))
+  assert.equal((await get(ctx, f.id))?.url, f.url)
+  assert.equal((await get(ctx, f.id))?.parent, folder.id)
+})

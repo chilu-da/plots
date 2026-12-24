@@ -18,7 +18,7 @@ export async function exportArchive(rows: Entry[]) {
   files['projects.json'] = new TextEncoder().encode(json)
   total += files['projects.json'].length
   for (const row of rows) {
-    if (row.kind !== 'file' || files[row.hash!]) continue
+    if (row.kind !== 'file' || !row.hash || files[row.hash]) continue
     total += row.bytes!
     if (total > limit)
       problem('96 MiB を超えています。ローカル環境ではサーバーのバックアップを使ってください。')
@@ -69,7 +69,7 @@ export async function restoreArchive(file: File) {
   }
   for (const i of items) {
     visit(i)
-    if (i.kind !== 'file' || files.has(i.hash!)) continue
+    if (i.kind !== 'file' || !i.hash || files.has(i.hash)) continue
     const bytes = archive[i.hash!]
     if (!bytes || bytes.length !== i.bytes) problem('ファイル本体が不完全です。')
     const blob = new Blob([new Uint8Array(bytes)], { type: i.mime })

@@ -114,7 +114,7 @@ export async function commit(c: Context, { op, base, data }: Edit) {
       (await sql(c, 'SELECT 1 FROM gas_entries WHERE workspace=? AND entity=?', data.id).first())
     )
       fail(403, 'このファイルは所有者のみ変更できます。')
-    const nextInfo = await blobInfo(c, data.hash!)
+    const nextInfo = data.hash ? await blobInfo(c, data.hash) : null
     const oldInfo = old?.hash && old.hash !== data.hash ? await blobInfo(c, old.hash) : null
     if (nextInfo?.location.startsWith('gas:') || oldInfo?.location.startsWith('gas:'))
       fail(403, 'このファイルは所有者のみ変更できます。')
@@ -163,7 +163,7 @@ export async function commit(c: Context, { op, base, data }: Edit) {
     )
       fail(422, '中身があるフォルダは別のプロジェクトへ移せません。')
   }
-  if (data.kind === 'file' && (await blobInfo(c, data.hash!))?.bytes !== data.bytes)
+  if (data.kind === 'file' && data.hash && (await blobInfo(c, data.hash))?.bytes !== data.bytes)
     fail(422, 'ファイル本体の確認が必要です。')
   // Guard all reads, including ancestry, against concurrent changes in this workspace.
   const row = await sql(
