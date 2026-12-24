@@ -23,7 +23,7 @@ Mac 用のローカル環境と、Cloudflare Workers / D1 へ配備する構成�
 3. Access の自ホストアプリで公開先の `/auth/enter` と `/api/*` を同じポリシーで保護する。招待するメールアドレスだけを Allow に登録する。HTTP Only と Binding Cookie を有効にし、Cookie のパスをホスト全体にする。[Access の Workers 設定](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)
 4. Worker の SITE_ORIGIN に外部 URL のオリジン、ACCESS_TEAM にチーム名、ACCESS_AUD にアプリの AUD、WORKSPACE に環境固有のワークスペース ID を設定する。OWNER_EMAIL は初期所有者のメールアドレスとして Worker Secret に保存する。D1 の workspaces に対応する ID と表示名を登録する。
 5. Google と GitHub でサインインするには、それぞれログイン専用の OAuth アプリを作成し、Access のログインプロバイダーに追加する。両方のコールバックに `https://<team>.cloudflareaccess.com/cdn-cgi/access/callback` を使う。[Google の設定](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/google/) · [GitHub の設定](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/github/)
-6. 招待は「設定 → アカウント」と Access の許可一覧の両方で設定する。Projects 側の招待を解除すると、Access にセッションが残っていてもデータの取得・変更を拒否する。招待メールは自動送信しない。
+6. 招待は「設定 → アカウント」と Access の許可一覧の両方で設定する。Plot 側の招待を解除すると、Access にセッションが残っていてもデータの取得・変更を拒否する。招待メールは自動送信しない。
 7. Secret は Worker の Secrets または wrangler secret put の対話入力を使う。プレビューと本番で設定ファイル、D1、Access アプリ、Drive の OAuth クライアントを分離する。
 
 ```sh

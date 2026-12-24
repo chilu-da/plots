@@ -13,7 +13,7 @@ const app = api(async (req) => {
 })
 app.use('/*', serveStatic({ root: './dist' }))
 serve({ fetch: app.fetch, hostname: '127.0.0.1', port }, () =>
-  console.log('Projects   http://127.0.0.1:' + port),
+  console.log('Plot   http://127.0.0.1:' + port),
 )
 const tick = () =>
   daily().catch(() =>

@@ -26,7 +26,7 @@ export async function exportArchive(rows: Entry[]) {
   }
   download(
     new Blob([new Uint8Array(zipSync(files, { level: 0 }))], { type: 'application/zip' }),
-    'Projects-' + new Date().toISOString().slice(0, 10) + '.zip',
+    'Plot-' + new Date().toISOString().slice(0, 10) + '.zip',
   )
 }
 export async function restoreArchive(file: File) {

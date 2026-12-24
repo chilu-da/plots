@@ -122,7 +122,7 @@ async function githubApp(s: Context, path: string, options: RequestInit = {}) {
       headers: {
         Authorization: 'Bearer ' + jwt,
         Accept: 'application/vnd.github+json',
-        'User-Agent': 'Projects',
+        'User-Agent': 'Plot',
         'Content-Type': 'application/json',
       },
     },
@@ -266,7 +266,7 @@ async function complete(s: Context, p: Exclude<Provider, 'cloudflare'>, url: URL
       await checked<{ id: string }>('https://www.googleapis.com/drive/v3/files?fields=id', {
         method: 'POST',
         headers: { ...headers, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: 'Projects', mimeType: 'application/vnd.google-apps.folder' }),
+        body: JSON.stringify({ name: 'Plot', mimeType: 'application/vnd.google-apps.folder' }),
       })
     ).id
   }

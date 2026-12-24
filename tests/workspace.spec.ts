@@ -238,3 +238,30 @@ test('未保存の入力は破棄確認で保護される。ライトの一覧�
   await p.evaluate(() => (document.documentElement.style.fontSize = '200%'))
   await width(p)
 })
+
+test('Plot のロゴとファビコンがシステム・外観設定に連動する', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.goto('/')
+  await expect(page).toHaveTitle('Plot')
+  const header = page.getByRole('link', { name: 'Plot', exact: true })
+  const icon = page.locator('link[rel=icon]')
+  await expect(header.locator('.plot-symbol-light')).toBeVisible()
+  await expect(icon).toHaveAttribute('href', '/assets/brand/plot-light.svg')
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await expect(header.locator('.plot-symbol-dark')).toBeVisible()
+  await expect(icon).toHaveAttribute('href', '/assets/brand/plot-dark.svg')
+  await page.goto('/#/settings/appearance')
+  await button(page, 'ライト').click()
+  await page.reload()
+  await expect(header.locator('.plot-symbol-light')).toBeVisible()
+  await expect(icon).toHaveAttribute('href', '/assets/brand/plot-light.svg')
+
+  await page.route('**/api/session', (route) =>
+    route.fulfill({ status: 401, json: { error: '認証が必要です。' } }),
+  )
+  await page.route('**/auth/status', (route) => route.fulfill({ status: 200, json: { enabled: true } }))
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'ログイン' })).toBeVisible()
+  await expect(page.locator('.login-brand')).toHaveText('Plot')
+  await expect(page.locator('.login-brand .plot-symbol-light')).toBeVisible()
+})

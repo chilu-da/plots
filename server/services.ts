@@ -43,7 +43,7 @@ async function client(c: Context, item: Entry) {
       method,
       redirect: 'error',
       headers: {
-        'User-Agent': 'Projects',
+        'User-Agent': 'Plot',
         'Content-Type': 'application/json',
         ...(p === 'figma' && !credential
           ? { 'X-Figma-Token': key }

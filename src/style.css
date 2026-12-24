@@ -208,9 +208,6 @@ header {
   font-weight: 550;
   letter-spacing: -0.045em;
 }
-.brand a svg {
-  color: var(--brand);
-}
 .tools,
 .bar,
 .heading,
@@ -944,6 +941,36 @@ header {
   font-size: 1.22rem;
   font-weight: 550;
 }
-.login-brand svg {
-  color: var(--brand);
+
+.plot-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  white-space: nowrap;
+}
+.plot-symbol {
+  display: block;
+  flex: none;
+}
+.plot-symbol-dark,
+.dark .plot-symbol-light {
+  display: none;
+}
+.dark .plot-symbol-dark {
+  display: block;
+}
+@media (max-width: 820px) {
+  header {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 12px;
+    padding-inline: 16px;
+  }
+  header .tools {
+    flex-wrap: nowrap;
+  }
+  .brand > [data-slot='button'],
+  header > .tools > [data-slot='button'] {
+    width: 44px;
+    height: 44px;
+  }
 }

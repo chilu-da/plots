@@ -2,7 +2,6 @@ import { createRoot } from 'react-dom/client'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import {
   SidebarSimple,
-  Stack,
   Tray,
   ClockCounterClockwise,
   Star,
@@ -26,6 +25,7 @@ import { Canvas } from './canvas'
 import { Connections } from './services'
 import { HeaderSearch } from './search'
 import { Login } from './account'
+import { Brand } from './brand'
 
 applyTheme()
 const nav = { projects: 'プロジェクト', files: 'ファイル', tasks: 'タスク', notes: 'メモ' }
@@ -209,8 +209,7 @@ function App() {
             <SidebarSimple size={22} />
           </Icon>
           <a href={home}>
-            <Stack weight="fill" size={27} />
-            Projects
+            <Brand />
           </a>
         </div>
         <nav className="topnav" aria-label="メイン">
@@ -252,7 +251,9 @@ function App() {
         {mobile && (
           <Dialog open={side} onOpenChange={toggle}>
             <DialogContent className="drawer" aria-describedby={undefined}>
-              <DialogTitle>Projects</DialogTitle>
+              <DialogTitle>
+                <Brand />
+              </DialogTitle>
               <div onClick={() => toggle(false)}>
                 <Side d={d} hash={hash} />
               </div>

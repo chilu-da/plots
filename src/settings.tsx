@@ -1,4 +1,5 @@
 import { Account } from './account'
+import { updateBrandIcon } from './brand'
 import { IntegrationSettings } from './integrations'
 import { useEffect, useState } from 'react'
 import { CaretRight, ArrowClockwise, Check } from '@phosphor-icons/react'
@@ -21,10 +22,10 @@ type Theme = keyof typeof themes
 const system = matchMedia('(prefers-color-scheme: dark)')
 const getTheme = () => (localStorage.getItem('theme') || 'system') as Theme
 export function applyTheme() {
-  document.documentElement.classList.toggle(
-    'dark',
-    getTheme() === 'dark' || (getTheme() === 'system' && system.matches),
-  )
+  const theme = getTheme()
+  const dark = theme === 'dark' || (theme === 'system' && system.matches)
+  document.documentElement.classList.toggle('dark', dark)
+  updateBrandIcon(dark)
 }
 system.addEventListener('change', applyTheme)
 function Conflict({ i, remote }: { i: Entry; remote: Entry }) {

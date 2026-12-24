@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
-import { Stack, SignOut, UserPlus } from '@phosphor-icons/react'
+import { SignOut, UserPlus } from '@phosphor-icons/react'
 import { api, isOwner, session, message, post, Problem } from './data'
 import { Button, Form, Input, value } from './ui'
+import { Brand } from './brand'
 type Role = 'owner' | 'editor' | 'viewer'
 const roles: Record<Role, string> = { owner: '所有者', editor: '編集者', viewer: '閲覧者' }
 type Member = { email: string; role: 'editor' | 'viewer'; joined: number }
@@ -19,7 +20,7 @@ export function Login({ error }: { error: unknown }) {
   return (
     <main className="login">
       <div className="login-brand">
-        <Stack weight="fill" size={29} aria-hidden /> Projects
+        <Brand size={40} />
       </div>
       <h1>ログイン</h1>
       {enabled === false ? (
