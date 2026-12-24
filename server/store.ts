@@ -105,6 +105,13 @@ export async function commit(c: Context, { op, base, data }: Edit) {
   if (data.kind === 'file' && !c.primaryOwner && !c.local) {
     // Files may be shared workspace metadata, but a member cannot supply or alter
     // the owner's private bridge file, even if its content hash is already known.
+    if (
+      old &&
+      !c.personal &&
+      c.keys.WORKSPACE === c.workspace &&
+      (await sql(c, 'SELECT 1 FROM gas_entries WHERE workspace=? AND entity=?', data.id).first())
+    )
+      fail(403, 'このファイルは所有者のみ変更できます。')
     const nextInfo = await blobInfo(c, data.hash!)
     const oldInfo = old?.hash && old.hash !== data.hash ? await blobInfo(c, old.hash) : null
     if (nextInfo?.location.startsWith('gas:') || oldInfo?.location.startsWith('gas:'))

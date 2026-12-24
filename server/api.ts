@@ -130,13 +130,23 @@ export function api<E extends object>(auth: (req: Request, env: E) => Promise<Co
   app.get('/api/blobs/:hash', async (c) => {
     const s = c.var.session,
       info = await blobInfo(s, hashSchema.parse(c.req.param('hash')))
-    if (info?.location.startsWith('gas:')) {
+    // A previously stored OAuth blob may have the same content as a GAS import.
+    // Keep its old location intact, but prefer the verified cache for the bridge owner.
+    const cached =
+      info &&
+      s.primaryOwner &&
+      !s.personal &&
+      !s.local &&
+      s.workspace === s.keys.WORKSPACE &&
+      (await sql(s, 'SELECT 1 FROM gas_cache WHERE workspace=? AND hash=?', c.req.param('hash')).first())
+    if (cached) s.storage = gasStorage(s)
+    else if (info?.location.startsWith('gas:')) {
       if (!s.primaryOwner || s.personal || s.local || s.workspace !== s.keys.WORKSPACE)
         fail(404, 'ファイルを取得できません。')
       s.storage = gasStorage(s)
     } else s.storage ??= await connectedDrive(s)
     if (!info || !s.storage) fail(404, 'ファイルを取得できません。')
-    const file = await s.storage.read(info.location)
+    const file = await s.storage.read(cached ? 'gas:' + c.req.param('hash') : info.location)
     if (!file.ok || !file.body) fail(502, '保存先からファイルを取得できません。')
     return new Response(file.body, {
       headers: {

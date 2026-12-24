@@ -99,6 +99,7 @@ test('private GAS: handshake, active owner only, upload, idempotent ack, guarded
   assert.deepEqual((await (await script('pull')).json()).items, [])
   assert.equal((await (await ui('resources/drive')).json()).items[0].target, driveId)
   const next = await checksum(encoder.encode('abcd'))
+  raw.prepare('INSERT INTO blobs VALUES(?,?,?,?)').run('local', next, 4, 'existing-oauth-location')
   const listed = await script('mapped')
   assert.equal((await listed.json()).items[0].driveId, driveId)
   assert.equal(
@@ -120,6 +121,18 @@ test('private GAS: handshake, active owner only, upload, idempotent ack, guarded
     )
   assert.equal((await get(s, entity))?.version, 2)
   assert.equal(await (await ui('blobs/' + next)).text(), 'abcd')
+  assert.equal(
+    raw.prepare('SELECT location FROM blobs WHERE hash=?').get(next)!.location,
+    'existing-oauth-location',
+  )
+  await assert.rejects(
+    commit(editor, {
+      op: uid(),
+      base: 2,
+      data: { id: entity, kind: 'file', name: '変更', hash: next, bytes: 4 },
+    }),
+    { status: 403 },
+  )
   // A prior hash can become current again in Drive. The live head must change.
   assert.equal(
     (await script('inbound', { entity, hash: next, newHash: hash, driveId, payload: 'YWJj' })).status,

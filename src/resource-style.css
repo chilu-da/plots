@@ -58,22 +58,22 @@
   border-radius: var(--radius-control);
   min-height: 40px;
   padding: 0.4rem 0.75rem;
-  background: color-mix(in srgb, var(--brand) 9%, var(--background));
+  background: var(--background);
   text-decoration: none;
 }
 .resource-strip > a[aria-current],
 .resource-choice[aria-current] {
-  box-shadow: inset 0 -2px var(--brand);
-  background: color-mix(in srgb, var(--brand) 20%, var(--background));
+  background: var(--muted);
+  font-weight: 650;
 }
 .resource-choice:focus-visible,
 .resource-strip a:focus-visible {
-  outline: 2px solid var(--brand);
+  outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
 .resource-choice svg:first-child,
 .resource-strip svg {
-  color: var(--resource-color, var(--brand));
+  color: color-mix(in srgb, var(--resource-color, var(--brand)) 52%, var(--foreground));
 }
 .accent-github {
   --resource-color: var(--brand-secondary);
