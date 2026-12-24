@@ -4,6 +4,7 @@ import { MagnifyingGlass, ArrowUpRight } from '@phosphor-icons/react'
 import { available, go, Icon, link, matches, Search } from './ui'
 import { type Data } from './data'
 import { kinds } from '../shared/model'
+import { ProjectMark } from './project-appearance'
 
 export function HeaderSearch({ d }: { d: Data }) {
   const [open, setOpen] = useState(false)
@@ -61,6 +62,7 @@ export function HeaderSearch({ d }: { d: Data }) {
               {results.length ? (
                 results.slice(0, 7).map((i) => (
                   <a key={i.id} href={link(i)} onClick={() => setOpen(false)}>
+                    {i.kind === 'project' && <ProjectMark item={i} size={18} />}
                     <span>
                       {i.name}
                       <small>{kinds[i.kind]}</small>

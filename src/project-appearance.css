@@ -1,0 +1,112 @@
+.project-mark {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  vertical-align: middle;
+}
+.project-appearance {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.appearance-preview,
+.appearance-color-inputs {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.project-symbol-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(36px, 1fr));
+  gap: 4px;
+  max-height: 164px;
+  overflow: auto;
+  padding: 3px;
+}
+.project-symbol-grid button,
+.project-swatches button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  min-width: 36px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  background: var(--muted);
+  color: var(--foreground);
+}
+.project-symbol-grid button:hover,
+.project-symbol-grid button[aria-pressed='true'] {
+  border-color: var(--foreground);
+}
+.project-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 3px;
+}
+.project-swatches button {
+  border: 1px solid var(--border);
+}
+.project-swatches button[aria-pressed='true'] {
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
+}
+.appearance-color-inputs label {
+  flex: 1;
+  min-width: 0;
+}
+.appearance-color-inputs input[type='color'] {
+  width: 100%;
+  min-height: 40px;
+  padding: 3px;
+  cursor: pointer;
+}
+.project-select {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.project-select select {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+}
+.frame-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.project-name-text {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.note-name {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+}
+.note-project {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted-foreground);
+  font-size: 0.8rem;
+}
+.note-list-tools {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-bottom: 12px;
+}
+.note-list-tools .search {
+  flex: 1;
+  min-width: min(100%, 200px);
+}

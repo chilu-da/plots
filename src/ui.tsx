@@ -10,6 +10,7 @@ import {
   X,
 } from '@phosphor-icons/react'
 import { Button } from './components/ui/button'
+import { ProjectAppearance } from './project-appearance'
 import { Dialog, DialogContent, DialogTitle } from './components/ui/dialog'
 import { Input } from './components/ui/input'
 import { Textarea } from './components/ui/textarea'
@@ -196,6 +197,9 @@ export function Form({
     <Modal title={title} close={close} busy={busy} dirty={dirty}>
       <form
         onChange={() => setDirty(true)}
+        onClick={(e) => {
+          if ((e.target as Element).closest('button[data-dirty]')) setDirty(true)
+        }}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing && e.key === 'Enter') e.stopPropagation()
         }}
@@ -282,7 +286,11 @@ export function Editor({
             assignee: value(f, 'assignee'),
             project: value(f, 'project') || undefined,
           })
-        if (kind === 'project') i.state = value(f, 'state') as Item['state']
+        if (kind === 'project') {
+          i.state = value(f, 'state') as Item['state']
+          i.projectIcon = value(f, 'projectIcon') || undefined
+          i.projectColor = value(f, 'projectColor').toUpperCase() || undefined
+        }
         const [saved] = await save(i)
         after?.(saved)
       }}
@@ -298,6 +306,7 @@ export function Editor({
           defaultValue={item.name}
         />
       </label>
+      {kind === 'project' && <ProjectAppearance item={item} />}
       {(kind === 'project' || kind === 'task') && (
         <>
           <label>
