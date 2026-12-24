@@ -1,14 +1,5 @@
 import { useState } from 'react'
-import {
-  Archive,
-  ArrowUpRight,
-  CheckCircle,
-  Circle,
-  ArrowUUpLeft,
-  Rows,
-  SquaresFour,
-  Trash,
-} from '@phosphor-icons/react'
+import { ArrowUpRight, CheckCircle, Circle, Rows, SquaresFour, Trash } from '@phosphor-icons/react'
 import {
   Actions,
   available,
@@ -159,15 +150,6 @@ export function Overview({ d, i }: { d: Data; i: Entry }) {
       <div className="bar">
         {i.archived ? <span>アーカイブ</span> : <StateMark value={i.state} />}
         <span>{i.tags?.join('　')}</span>
-        <div className="ml-auto tools">
-          {editable() && (
-            <Button variant="ghost" onClick={() => save({ ...i, archived: !i.archived })}>
-              {i.archived ? <ArrowUUpLeft /> : <Archive />}
-              {i.archived ? 'アーカイブから戻す' : 'アーカイブ'}
-            </Button>
-          )}
-          <Actions d={d} i={i} after={() => go('/projects')} />
-        </div>
       </div>
       {i.body && <p className="whitespace-pre-wrap mb-8 max-w-prose">{i.body}</p>}
       {rows.length > 0 && (

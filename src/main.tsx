@@ -42,6 +42,7 @@ import { Files } from './files'
 import { Canvas } from './canvas'
 import { Notes } from './notes'
 import { ProjectMark } from './project-appearance'
+import { ProjectMenu } from './project-menu'
 const NoteEditor = lazy(() => import('./note-editor').then((m) => ({ default: m.NoteEditor })))
 import { Connections } from './services'
 import { integrationNames } from './integrations'
@@ -377,9 +378,10 @@ function App({ d, shared }: { d?: Data; shared?: SharedFrame }) {
               <SidebarSimple size={22} />
             </Icon>
           )}
-          {frameTitle ? (
+          {project && !noteFrame ? (
+            <ProjectMenu key={hash} project={project} d={d} />
+          ) : frameTitle ? (
             <h1 className="frame-title" title={frameTitle}>
-              {project && !noteFrame && <ProjectMark item={project} size={22} />}
               <span className="project-name-text">{frameTitle}</span>
             </h1>
           ) : (

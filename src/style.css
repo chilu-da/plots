@@ -1438,3 +1438,87 @@ main[data-area] .bar {
   padding: 8px;
   color: var(--muted-foreground);
 }
+
+/* Project management lives in the existing title, not in a new tab. */
+.project-menu-title {
+  flex: 0 1 auto;
+}
+.project-menu-trigger {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 44px;
+  gap: 8px;
+  padding: 2px 4px;
+  border-radius: 8px;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.project-menu-trigger:hover,
+.project-menu-trigger[data-state='open'] {
+  background: var(--muted);
+}
+.project-menu-trigger:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.project-menu-caret {
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+}
+.project-menu-trigger[data-state='open'] .project-menu-caret {
+  transform: rotate(180deg);
+}
+.project-menu {
+  width: min(15rem, calc(100vw - 24px));
+  max-height: var(--radix-dropdown-menu-content-available-height);
+  overflow: auto;
+  padding: 6px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-surface);
+  box-shadow: var(--shadow-overlay);
+  z-index: 65;
+}
+.project-menu [role='menuitem'] {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  outline: none;
+}
+.project-menu [role='menuitem'][data-highlighted] {
+  background: var(--accent);
+}
+.project-menu [role='separator'] {
+  height: 1px;
+  margin: 5px 4px;
+  background: var(--border);
+}
+.project-menu .project-menu-danger {
+  color: var(--destructive);
+}
+@media (max-width: 500px) {
+  .project-menu-trigger {
+    gap: 6px;
+    padding-inline: 2px;
+  }
+  [data-slot='dialog-content'].project-settings-dialog {
+    top: auto;
+    left: 0;
+    bottom: 0;
+    width: 100%;
+    max-width: 100%;
+    max-height: 90dvh;
+    translate: none;
+    border-radius: var(--radius-overlay) var(--radius-overlay) 0 0;
+    padding-bottom: max(1.5rem, env(safe-area-inset-bottom));
+  }
+}

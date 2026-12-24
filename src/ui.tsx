@@ -126,7 +126,9 @@ export function Modal({
   children,
   busy = false,
   dirty = false,
+  className,
 }: {
+  className?: string
   title: string
   close: () => void
   children: ReactNode
@@ -162,6 +164,7 @@ export function Modal({
   return (
     <Dialog open onOpenChange={(v) => !v && cancel()}>
       <DialogContent
+        className={className}
         showCloseButton={false}
         aria-describedby={undefined}
         onCloseAutoFocus={(e) => {
@@ -188,7 +191,9 @@ export function Form({
   action,
   children,
   danger = false,
+  className,
 }: {
+  className?: string
   title: string
   close: () => void
   submit: (f: FormData) => Promise<unknown>
@@ -201,7 +206,7 @@ export function Form({
     [dirty, setDirty] = useState(false)
   const lock = useRef(false)
   return (
-    <Modal title={title} close={close} busy={busy} dirty={dirty}>
+    <Modal title={title} close={close} busy={busy} dirty={dirty} className={className}>
       <form
         onChange={() => setDirty(true)}
         onClick={(e) => {
@@ -254,7 +259,11 @@ export function Editor({
   item,
   close,
   after,
+  title,
+  className,
 }: {
+  title?: string
+  className?: string
   d: Data
   item: Draft
   close: () => void
@@ -281,7 +290,10 @@ export function Editor({
   return (
     <Form
       close={close}
-      title={kinds[kind] + (item.version ? 'を編集' : kind === 'connection' ? 'を追加' : 'を作成')}
+      title={
+        title || kinds[kind] + (item.version ? 'を編集' : kind === 'connection' ? 'を追加' : 'を作成')
+      }
+      className={className}
       action={item.version ? '保存' : kind === 'connection' ? '追加' : '作成'}
       submit={async (f) => {
         const i: Draft = { ...item, name: value(f, 'name') }

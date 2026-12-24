@@ -2,6 +2,10 @@ import { test, expect, type Page } from '@playwright/test'
 import { AxeBuilder } from '@axe-core/playwright'
 import { readFileSync } from 'node:fs'
 const button = (p: Page, name: string) => p.getByRole('button', { name, exact: true })
+const projectAction = async (p: Page, name: string, action: string) => {
+  await p.getByRole('banner').getByRole('button', { name, exact: true }).click()
+  await p.getByRole('menuitem', { name: action, exact: true }).click()
+}
 const tab = (p: Page, name: string) =>
   p.getByRole('navigation', { name: 'プロジェクト内' }).getByRole('link', { name, exact: true })
 async function create(p: Page, name: string) {
@@ -41,9 +45,10 @@ test('作成、タスク、横断検索、別セッション、スター、削�
   await p.getByRole('button', { name: '横断検索' }).click()
   await p.getByRole('searchbox', { name: '名前・内容・タグを検索' }).fill(name)
   await p.locator('.search-results a').filter({ hasText: name }).click()
-  await button(p, name + 'にスターを付ける').click()
-  await expect(button(p, name + 'のスターを外す')).toBeVisible()
-  await button(p, name + 'をゴミ箱に移す').click()
+  await projectAction(p, name, 'スターを付ける')
+  await p.getByRole('banner').getByRole('button', { name, exact: true }).click()
+  await expect(p.getByRole('menuitem', { name: 'スターを外す' })).toBeVisible()
+  await p.getByRole('menuitem', { name: '削除', exact: true }).click()
   await button(p, 'ゴミ箱に移す').click()
   await button(p, 'サイドバーを開く').click()
   await p.getByRole('link', { name: 'ゴミ箱' }).click()
@@ -143,9 +148,9 @@ test('オフライン編集、同時変更の保護、コピーで解決', async
   await create(p, name)
   const other = await browser.newPage()
   await other.goto(p.url())
-  await button(other, name + 'を編集').click()
+  await projectAction(other, name, 'プロジェクト設定')
   await p.context().setOffline(true)
-  await button(p, name + 'を編集').click()
+  await projectAction(p, name, 'プロジェクト設定')
   await p.getByLabel('プロジェクト名').fill('端末側' + name)
   await button(p, '保存').click()
   await expect(p.getByRole('heading', { name: '端末側' + name })).toBeVisible()
@@ -234,8 +239,10 @@ test('ファイルの版管理、未接続の連携先、アーカイブと絞�
   await expect(p.getByRole('link', { name: '接続設定を開く' })).toBeVisible()
   await expect(button(p, '取得')).toHaveCount(0)
   await tab(p, '概要').click()
-  await button(p, 'アーカイブ').click()
-  await expect(button(p, 'アーカイブから戻す')).toBeVisible()
+  await projectAction(p, name, 'アーカイブ')
+  await p.getByRole('banner').getByRole('button', { name, exact: true }).click()
+  await expect(p.getByRole('menuitem', { name: 'アーカイブから戻す' })).toBeVisible()
+  await p.keyboard.press('Escape')
   await synced(p)
   await p.goto('/#/projects')
   await p.getByLabel('プロジェクトを絞り込む').selectOption('アーカイブ')
@@ -335,7 +342,7 @@ test('ゴミ箱で複数選択、一括完全削除、確認キャンセル、�
   const names = [prefix + '-A', prefix + '-B']
   for (const name of names) {
     await create(p, name)
-    await button(p, name + 'をゴミ箱に移す').click()
+    await projectAction(p, name, '削除')
     await button(p, 'ゴミ箱に移す').click()
     await synced(p)
   }
