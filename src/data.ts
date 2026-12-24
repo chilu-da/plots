@@ -77,7 +77,7 @@ export let db: Cache
 export let session: Session
 let sharedData: { access: string; refresh: () => Promise<void> } | undefined
 export const isShared = () => !!sharedData
-export const canUpload = () => editable() && !isShared()
+export const canUpload = () => editable()
 export const editable = () => session.role !== 'viewer'
 export const isOwner = () => session.role === 'owner' && !isShared()
 export function setSharedData(
@@ -204,7 +204,13 @@ export async function store(drafts: Draft[], files: { hash: string; blob: Blob }
   void sync()
   return result
 }
-export async function addFile(file: File, project?: string, parent?: string, replace?: Entry) {
+export async function addFile(
+  file: File,
+  project?: string,
+  parent?: string,
+  replace?: Entry,
+  onProgress?: (sent: number, total: number) => void,
+) {
   const hash = await digest(file)
   const data: Draft = {
     ...replace,
@@ -216,6 +222,31 @@ export async function addFile(file: File, project?: string, parent?: string, rep
     bytes: file.size,
     hash,
     mime: file.type,
+  }
+  if (sharedData) {
+    const { access, refresh } = sharedData
+    if (!editable()) problem('閲覧権限では変更できません。')
+    const { version = 0, modified, ...input } = data
+    const edit = { op: uid(), base: version, data: schema.parse(input) }
+    const path = 'collab/' + access + '/uploads'
+    const { chunkSize } = await post<{ chunkSize: number }>(path, edit)
+    let pos = 0
+    onProgress?.(0, file.size)
+    do {
+      const result: { next: number; done: boolean; change?: Change } = await api(
+        path + '/' + edit.op + '?pos=' + pos,
+        { method: 'PUT', body: file.slice(pos, pos + chunkSize) },
+      )
+      if (result.next !== Math.min(file.size, pos + chunkSize)) problem('転送位置が一致しません。')
+      pos = result.next
+      onProgress?.(pos, file.size)
+      if (result.done && result.change) {
+        await refresh()
+        return result.change.item
+      }
+      if (pos === file.size) problem('転送を完了できませんでした。')
+    } while (pos < file.size)
+    problem('転送を完了できませんでした。')
   }
   return (await store([data], [{ hash, blob: file }]))[0]
 }

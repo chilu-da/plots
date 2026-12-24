@@ -2,7 +2,17 @@ import { Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
-import { CHUNK, digest, editSchema, idSchema, uid, visible, type Entry } from '../shared/model.ts'
+import { bytesToHex } from '@noble/hashes/utils.js'
+import {
+  CHUNK,
+  digest,
+  editSchema,
+  idSchema,
+  uid,
+  visible,
+  type Edit,
+  type Entry,
+} from '../shared/model.ts'
 import {
   noteLines,
   commentSchema,
@@ -14,7 +24,7 @@ import {
 import { blobInfo, commit, fail, get, sql, type Context } from './store.ts'
 import { connectedDrive } from './integrations.ts'
 import { iconBytes, profileIcon } from './profile-icons.ts'
-import { gasState, gasStorage, markGasEntry } from './gas.ts'
+import { gasState, gasStorage, markGasEntry, ResumableSHA } from './gas.ts'
 
 type Link = { id: string; workspace: string; project: string; role: Member['role']; invite: number }
 type Access = {
@@ -145,6 +155,46 @@ async function upload(a: Access, file: File): Promise<Attachment> {
     ).run()
   }
   return { hash: h, name: file.name.slice(0, 255), bytes: file.size, mime: file.type.slice(0, 150) }
+}
+// Each upload has its own expiring proof of possession. Knowing the hash of a
+// file in another project is not enough to attach or download that file.
+type UploadProof = {
+  project: string
+  actor: string
+  edit: Edit
+  chunkSize: number
+  next: number
+  words: number[]
+}
+const uploadKey = (op: string) => 'shared-upload:' + op
+const uploadLifetime = 60 * 60 * 1000
+async function validateFileUpload(a: Access, edit: Edit) {
+  const d = edit.data
+  if (
+    d.kind !== 'file' ||
+    d.project !== a.project.id ||
+    !d.hash ||
+    d.bytes === undefined ||
+    d.deleted ||
+    d.purged ||
+    d.provider ||
+    d.target ||
+    d.url ||
+    d.id === a.project.id ||
+    d.ref ||
+    d.board
+  )
+    fail(403, '共有範囲外のファイルは追加できません。')
+  const old = await get(a.s, d.id)
+  if (old) {
+    await item(a, old.id)
+    if (old.kind !== 'file' || !old.hash || old.version !== edit.base || old.parent !== d.parent)
+      fail(409, 'ファイルが変更されています。')
+  } else if (edit.base !== 0) fail(409, 'ファイルが変更されています。')
+  if (d.parent) {
+    const folder = await item(a, d.parent)
+    if (folder.kind !== 'folder' || folder.project !== a.project.id) unavailable()
+  }
 }
 export function collaboration<E extends object>(
   auth: (req: Request, env: E) => Promise<Context>,
@@ -381,6 +431,109 @@ export function collaboration<E extends object>(
       idSchema.parse(c.req.param('member')),
     ).run()
     return c.json({ ok: true })
+  })
+  app.post('/:mode/:id/uploads', async (c) => {
+    const a = c.var.access
+    canWrite(a)
+    const edit = editSchema.parse(await c.req.json())
+    await validateFileUpload(a, edit)
+    const { hash, bytes } = edit.data
+    const stored = await blobInfo(a.s, hash!)
+    if (stored && stored.bytes !== bytes) fail(409, 'ファイルのサイズが一致しません。')
+    const st = await storage(a)
+    if (!stored) await st.offset(hash!, bytes!)
+    const proof: UploadProof = {
+      project: a.project.id,
+      actor: a.actor!.actor,
+      edit,
+      chunkSize: st.chunkSize ?? CHUNK,
+      next: 0,
+      words: new ResumableSHA().snapshot(),
+    }
+    await sql(
+      a.s,
+      "DELETE FROM remote_cache WHERE workspace=? AND target LIKE 'shared-upload:%' AND expires<=?",
+      Date.now(),
+    ).run()
+    const result = await sql(
+      a.s,
+      'INSERT OR IGNORE INTO remote_cache(workspace,target,expires,data) VALUES(?,?,?,?)',
+      uploadKey(edit.op),
+      Date.now() + uploadLifetime,
+      JSON.stringify(proof),
+    ).run()
+    if (!result.meta.changes) fail(409, '転送をやり直してください。')
+    return c.json({ chunkSize: proof.chunkSize })
+  })
+  app.put('/:mode/:id/uploads/:op', async (c) => {
+    const a = c.var.access
+    canWrite(a)
+    const op = idSchema.parse(c.req.param('op'))
+    const row = await sql(
+      a.s,
+      'SELECT data FROM remote_cache WHERE workspace=? AND target=? AND expires>?',
+      uploadKey(op),
+      Date.now(),
+    ).first<{ data: string }>()
+    if (!row) fail(404, '転送期限が切れました。再試行してください。')
+    const proof: UploadProof = JSON.parse(row.data)
+    if (proof.actor !== a.actor!.actor || proof.project !== a.project.id) unavailable()
+    const { edit, chunkSize } = proof
+    const { hash, bytes } = edit.data
+    const size = bytes!
+    const pos = z.coerce.number().int().nonnegative().parse(c.req.query('pos'))
+    const chunk = new Uint8Array(await c.req.arrayBuffer())
+    if (pos !== proof.next || pos > size || chunk.length !== Math.min(chunkSize, size - pos))
+      fail(400, '転送位置またはサイズが一致しません。')
+    const next = pos + chunk.length
+    const sha = new ResumableSHA()
+    sha.restore(proof)
+    sha.update(chunk)
+    if (next === size && bytesToHex(sha.digest()) !== hash) fail(422, 'ファイルの内容が一致しません。')
+    const stored = await blobInfo(a.s, hash!)
+    if (stored && stored.bytes !== size) fail(409, 'ファイルのサイズが一致しません。')
+    if (!stored) {
+      const st = await storage(a)
+      if ((st.chunkSize ?? CHUNK) !== chunkSize)
+        fail(409, '保存先が変更されました。再試行してください。')
+      const offset = await st.offset(hash!, size)
+      if (offset < pos) fail(409, '転送をやり直してください。')
+      if (offset < next || (next === size && !(await blobInfo(a.s, hash!)))) {
+        const start = offset >= next ? pos : offset
+        const result = await st.write(hash!, size, start, chunk.subarray(start - pos))
+        if (result.next < next || (next === size && !result.location))
+          fail(503, '転送を再試行してください。')
+        if (result.location && result.next === size)
+          await sql(
+            a.s,
+            'INSERT OR IGNORE INTO blobs(workspace,hash,bytes,location) VALUES(?,?,?,?)',
+            hash!,
+            size,
+            result.location,
+          ).run()
+      }
+    }
+    if (next === size) {
+      await validateFileUpload(a, edit)
+      const target = { ...a.s, primaryOwner: a.s.workspace === a.s.keys.WORKSPACE }
+      const change = await commit(target, edit)
+      await markGasEntry({ ...target, role: 'owner' }, edit.data.id, hash!)
+      await sql(
+        a.s,
+        'DELETE FROM remote_cache WHERE workspace=? AND target=? AND data=?',
+        uploadKey(op),
+        row.data,
+      ).run()
+      return c.json({ next, done: true, change })
+    }
+    proof.next = next
+    proof.words = sha.snapshot()
+    const updated = await a.s.db
+      .prepare('UPDATE remote_cache SET data=?,expires=? WHERE workspace=? AND target=? AND data=?')
+      .bind(JSON.stringify(proof), Date.now() + uploadLifetime, a.s.workspace, uploadKey(op), row.data)
+      .run()
+    if (!updated.meta.changes) fail(409, '転送が競合しました。再試行してください。')
+    return c.json({ next, done: false })
   })
   app.post('/:mode/:id/edit', async (c) => {
     const a = c.var.access

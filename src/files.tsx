@@ -278,8 +278,10 @@ export function Files({
     [picked, pick] = useState<string[]>([]),
     [mode, set] = useState(''),
     [busy, progress] = useState(''),
+    [transfer, setTransfer] = useState<{ sent: number; total: number }>(),
     [errors, show] = useState<string[]>([])
   const input = useRef<HTMLInputElement>(null)
+  const uploading = useRef(false)
   const [replace, setReplace] = useState<Entry>()
   function open(id: string) {
     const [path, query] = location.hash.split('?')
@@ -323,19 +325,29 @@ export function Files({
   const crumbs: Entry[] = []
   for (let n = folder; n; n = n.parent ? d.map.get(n.parent) : undefined) crumbs.unshift(n)
   async function add(files: File[], original?: Entry) {
-    if (busy || !canUpload()) return
+    if (uploading.current || !canUpload()) return
+    uploading.current = true
     const failed: string[] = []
     for (const file of files) {
       progress(file.name)
+      setTransfer(undefined)
       try {
         if (file.size > maxBytes) problem('1ファイルの上限は16 GiBです。')
-        await addFile(file, original?.project ?? scope, original?.parent ?? folder?.id, original)
+        await addFile(
+          file,
+          original?.project ?? scope,
+          original?.parent ?? folder?.id,
+          original,
+          (sent, total) => setTransfer({ sent, total }),
+        )
       } catch (e) {
         failed.push(file.name + '　' + message(e))
       }
     }
     show(failed)
     progress('')
+    setTransfer(undefined)
+    uploading.current = false
     setReplace(undefined)
   }
   const reset = () => pick([])
@@ -373,7 +385,10 @@ export function Files({
                   disabled={!!busy}
                   onClick={() => {
                     setReplace(undefined)
-                    input.current?.click()
+                    if (input.current) {
+                      input.current.multiple = true
+                      input.current.click()
+                    }
                   }}
                 >
                   <UploadSimple />
@@ -405,7 +420,14 @@ export function Files({
             ))}
           </div>
         )}
-        {busy && <progress className="upload-progress" aria-label={busy + 'のアップロード準備'} />}
+        {busy && (
+          <progress
+            className="upload-progress"
+            aria-label={busy + (isShared() ? 'のアップロード' : 'のアップロード準備')}
+            max={transfer ? Math.max(1, transfer.total) : undefined}
+            value={transfer ? (transfer.total ? transfer.sent : 1) : undefined}
+          />
+        )}
         {errors.map((e, k) => (
           <p role="alert" key={k}>
             {e}
@@ -504,6 +526,7 @@ export function Files({
                           {canUpload() && (
                             <Icon
                               label="新しい版をアップロード"
+                              disabled={!!busy}
                               onClick={() => {
                                 setReplace(i)
                                 if (input.current) {

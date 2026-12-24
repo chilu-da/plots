@@ -241,3 +241,90 @@ test('共有先では通常のプロジェクト画面とURLを使い、閲覧�
   await expect(page.getByRole('button', { name: 'アップロード', exact: true })).toHaveCount(0)
   await expect(page.locator('header.app-header').getByRole('link', { name: 'ホーム' })).toHaveCount(0)
 })
+
+test('共有ファイルタブからフォルダへ複数ファイルを送信、進捗、ホスト同期、閲覧専用', async ({
+  page,
+  browser,
+}) => {
+  await page.goto('/')
+  await page.getByRole('button', { name: '新規作成', exact: true }).click()
+  await page.getByLabel('プロジェクト名').fill('共有アップロード ' + crypto.randomUUID())
+  await page.getByRole('button', { name: '作成', exact: true }).click()
+  const nav = page.getByRole('navigation', { name: 'プロジェクト内' })
+  await nav.getByRole('link', { name: 'メンバー', exact: true }).click()
+  await page.getByLabel('リンクを知っている人の権限').selectOption('editor')
+  const issued = page.waitForResponse(
+    (r) => r.url().endsWith('/links') && r.request().method() === 'POST',
+  )
+  await page.getByRole('button', { name: 'リンクを発行' }).click()
+  const { token } = await (await issued).json()
+  const shared = await browser.newPage()
+  // Local server always authenticates the local owner. Exercise the editor UI,
+  // while collaboration.test.ts separately tests actual distinct actors.
+  await shared.route('**/api/collab/link/**/state', async (route) => {
+    const res = await route.fetch()
+    await route.fulfill({ json: { ...(await res.json()), role: 'editor', signedIn: true } })
+  })
+  await shared.goto(new URL('/#/share/' + token + '/files', page.url()).href)
+  await shared.getByRole('button', { name: 'フォルダを作成' }).click()
+  await shared.getByLabel('フォルダ名').fill('共同資料')
+  await shared.getByRole('button', { name: '作成', exact: true }).click()
+  await shared.getByRole('link', { name: '共同資料', exact: true }).click()
+  await shared.setViewportSize({ width: 320, height: 780 })
+  const button = shared.getByRole('button', { name: 'アップロード', exact: true })
+  await expect(button).toBeVisible()
+  const chunk = 2 * 1024 * 1024
+  const payload = Buffer.alloc(chunk + 17, 42)
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await shared.route('**/api/collab/**/uploads/**', async (route) => {
+    if (
+      route.request().method() === 'PUT' &&
+      new URL(route.request().url()).searchParams.get('pos') === String(chunk)
+    )
+      await gate
+    await route.continue()
+  })
+  const chooser = shared.waitForEvent('filechooser')
+  await button.click()
+  await (
+    await chooser
+  ).setFiles([
+    { name: '資料.bin', mimeType: 'application/octet-stream', buffer: payload },
+    { name: '案内.txt', mimeType: 'text/plain', buffer: Buffer.from('共有ファイル') },
+  ])
+  const progress = shared.getByRole('progressbar', { name: '資料.binのアップロード' })
+  try {
+    await expect(progress).toHaveJSProperty('value', chunk)
+    await expect(progress).toHaveJSProperty('max', payload.length)
+    await expect(button).toBeDisabled()
+    expect(
+      await shared.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+    ).toBeTruthy()
+  } finally {
+    release()
+  }
+  await expect(shared.getByRole('button', { name: '資料.bin', exact: true })).toBeVisible()
+  await expect(shared.getByRole('button', { name: '案内.txt', exact: true })).toBeVisible()
+  await expect(progress).toHaveCount(0)
+  const download = shared.waitForEvent('download')
+  await shared.getByRole('button', { name: '資料.binをダウンロード', exact: true }).click()
+  expect((await download).suggestedFilename()).toBe('資料.bin')
+  await nav.getByRole('link', { name: 'ファイル', exact: true }).click()
+  await page.reload()
+  await page.getByRole('link', { name: '共同資料', exact: true }).click()
+  await expect(page.getByRole('button', { name: '資料.bin', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '案内.txt', exact: true })).toBeVisible()
+  await shared.unroute('**/api/collab/link/**/state')
+  await shared.route('**/api/collab/link/**/state', async (route) => {
+    const res = await route.fetch()
+    await route.fulfill({ json: { ...(await res.json()), role: 'viewer', signedIn: false } })
+  })
+  await shared.reload()
+  await expect(shared.getByRole('button', { name: '資料.bin', exact: true })).toBeVisible()
+  await expect(button).toHaveCount(0)
+  await expect(shared.getByRole('button', { name: '新しい版をアップロード' })).toHaveCount(0)
+  await shared.close()
+})

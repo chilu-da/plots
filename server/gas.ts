@@ -97,8 +97,8 @@ async function putCache(s: Context, hash: string, v: Uint8Array<ArrayBuffer>) {
 // ownership bytes; chunk keys cannot collide with a content hash.
 type Manifest = { size: number; next: number; words: number[]; stamp: number }
 type Cache = { bytes: number; payload: string }
-class ResumableSHA extends _SHA256 {
-  restore(m: Manifest) {
+export class ResumableSHA extends _SHA256 {
+  restore(m: Pick<Manifest, 'next' | 'words'>) {
     this.S.set(m.words)
     this.length = m.next
   }

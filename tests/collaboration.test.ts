@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { collaboration } from '../server/collaboration.ts'
 import { database, disk } from '../server/disk.ts'
 import { commit, fail, type Context } from '../server/store.ts'
-import { uid, type Item } from '../shared/model.ts'
+import { CHUNK, digest, uid, type Item } from '../shared/model.ts'
 
 test('共有リンク、匿名閲覧、編集範囲、招待、コメント、画像添付と失効', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'plot-collab-')),
@@ -37,15 +37,23 @@ test('共有リンク、匿名閲覧、編集範囲、招待、コメント、�
   )
   const request = (path: string, user = '', method = 'GET', data?: unknown) => {
     const form = data instanceof FormData
+    const binary = data instanceof Uint8Array
     return app.request(path, {
       method,
       headers: {
         origin: 'http://localhost',
         'x-projects': '1',
         'x-test-user': user,
-        ...(!form ? { 'content-type': 'application/json' } : {}),
+        ...(!form && !binary ? { 'content-type': 'application/json' } : {}),
       },
-      body: data === undefined ? undefined : form ? data : JSON.stringify(data),
+      body:
+        data === undefined
+          ? undefined
+          : form
+            ? data
+            : binary
+              ? new Uint8Array(data)
+              : JSON.stringify(data),
     })
   }
   const put = (data: Item, base = 0) => ({ data, base, op: uid() })
@@ -98,6 +106,102 @@ test('共有リンク、匿名閲覧、編集範囲、招待、コメント、�
   assert.equal(joined.status, 200, await joined.clone().text())
   const member = '/member/' + (await joined.json()).id
   assert.equal((await request(member + '/state', 'visitor')).status, 200)
+  // The visitor is a real separate workspace and signed-in editor.
+  const folder: Item = { id: uid(), kind: 'folder', project: p.id, name: '共有フォルダ' }
+  const hiddenFolder: Item = { id: uid(), kind: 'folder', project: secret.id, name: '非公開フォルダ' }
+  await commit(owner, put(folder))
+  await commit(owner, put(hiddenFolder))
+  const bytes = new Uint8Array(CHUNK + 17).fill(37)
+  const digestValue = await digest(new Blob([bytes]))
+  const file: Item = {
+    id: uid(),
+    kind: 'file',
+    name: '共有資料.bin',
+    project: p.id,
+    parent: folder.id,
+    hash: digestValue,
+    bytes: bytes.length,
+    mime: 'application/octet-stream',
+  }
+  const uploadEdit = put(file)
+  assert.equal((await request(member + '/uploads', '', 'POST', uploadEdit)).status, 401)
+  assert.equal((await request(link + '/uploads', '', 'POST', uploadEdit)).status, 403)
+  assert.equal(
+    (await request('/link/' + view.token + '/uploads', 'visitor', 'POST', uploadEdit)).status,
+    403,
+  )
+  assert.equal(
+    (await request(member + '/uploads', 'visitor', 'POST', put({ ...file, project: secret.id }))).status,
+    403,
+  )
+  assert.equal(
+    (await request(member + '/uploads', 'visitor', 'POST', put({ ...file, parent: hiddenFolder.id })))
+      .status,
+    404,
+  )
+  assert.equal((await request(member + '/edit', 'visitor', 'POST', uploadEdit)).status, 403)
+  const init = await request(member + '/uploads', 'visitor', 'POST', uploadEdit)
+  assert.equal(init.status, 200, await init.clone().text())
+  assert.equal((await init.json()).chunkSize, CHUNK)
+  const chunkPath = member + '/uploads/' + uploadEdit.op + '?pos='
+  assert.equal((await request(chunkPath + '0', 'owner', 'PUT', bytes.slice(0, CHUNK))).status, 404)
+  assert.equal((await request(chunkPath + CHUNK, 'visitor', 'PUT', bytes.slice(CHUNK))).status, 400)
+  const partial = await request(chunkPath + '0', 'visitor', 'PUT', bytes.slice(0, CHUNK))
+  assert.equal(partial.status, 200, await partial.clone().text())
+  assert.deepEqual(await partial.json(), { next: CHUNK, done: false })
+  assert.equal((await request(root + '/file/' + file.id, 'owner')).status, 404)
+  const completed = await request(chunkPath + CHUNK, 'visitor', 'PUT', bytes.slice(CHUNK))
+  assert.equal(completed.status, 200, await completed.clone().text())
+  assert.equal((await completed.json()).change.item.parent, folder.id)
+  const ownerFile = await request(root + '/file/' + file.id, 'owner')
+  assert.equal(ownerFile.status, 200)
+  assert.deepEqual(new Uint8Array(await ownerFile.arrayBuffer()), bytes)
+  assert.equal((await request('/link/' + view.token + '/file/' + file.id)).status, 200)
+  assert.equal((await request(member + '/state', 'visitor')).status, 200)
+  assert.equal((await request('/project/' + secret.id + '/file/' + file.id, 'owner')).status, 404)
+  // The hash of a file in a different project is not a capability to attach it.
+  const privateBytes = new Uint8Array([4, 8, 15, 16, 23, 42])
+  const privateHash = await digest(new Blob([privateBytes]))
+  const stored = await owner.storage!.write(privateHash, privateBytes.length, 0, privateBytes)
+  raw
+    .prepare('INSERT INTO blobs(workspace,hash,bytes,location) VALUES(?,?,?,?)')
+    .run(owner.workspace, privateHash, privateBytes.length, stored.location!)
+  const privateFile: Item = {
+    ...file,
+    id: uid(),
+    project: secret.id,
+    parent: hiddenFolder.id,
+    bytes: privateBytes.length,
+    hash: privateHash,
+  }
+  await commit(owner, put(privateFile))
+  assert.equal((await request(member + '/file/' + privateFile.id, 'visitor')).status, 404)
+  const forged = put({ ...file, id: uid(), bytes: privateBytes.length, hash: privateHash })
+  assert.equal((await request(member + '/uploads', 'visitor', 'POST', forged)).status, 200)
+  assert.equal(
+    (
+      await request(
+        member + '/uploads/' + forged.op + '?pos=0',
+        'visitor',
+        'PUT',
+        new Uint8Array(privateBytes.length),
+      )
+    ).status,
+    422,
+  )
+  assert.equal((await request(member + '/file/' + forged.data.id, 'visitor')).status, 404)
+  const empty = new Uint8Array()
+  const replacement = put({ ...file, hash: await digest(new Blob([empty])), bytes: 0 }, 1)
+  assert.equal((await request(member + '/uploads', 'visitor', 'POST', replacement)).status, 200)
+  const replaced = await request(
+    member + '/uploads/' + replacement.op + '?pos=0',
+    'visitor',
+    'PUT',
+    empty,
+  )
+  assert.equal(replaced.status, 200, await replaced.clone().text())
+  assert.equal((await replaced.json()).change.item.version, 2)
+  assert.equal((await (await request(root + '/file/' + file.id, 'owner')).arrayBuffer()).byteLength, 0)
   const comment = new FormData()
   comment.set(
     'comment',
@@ -127,6 +231,8 @@ test('共有リンク、匿名閲覧、編集範囲、招待、コメント、�
   assert.equal((await request(link + '/state')).status, 404)
   assert.equal((await request(member + '/state', 'visitor')).status, 200)
   const mid = member.split('/').at(-1)!
+  const pending = put({ ...file, id: uid(), bytes: privateBytes.length, hash: privateHash })
+  assert.equal((await request(member + '/uploads', 'visitor', 'POST', pending)).status, 200)
   assert.equal(
     (await request(root + '/members/' + mid, 'owner', 'PATCH', { role: 'viewer' })).status,
     200,
@@ -135,6 +241,95 @@ test('共有リンク、匿名閲覧、編集範囲、招待、コメント、�
     (await request(member + '/edit', 'visitor', 'POST', put({ ...note, name: '拒否' }, 2))).status,
     403,
   )
+  assert.equal(
+    (await request(member + '/uploads/' + pending.op + '?pos=0', 'visitor', 'PUT', privateBytes)).status,
+    403,
+  )
   assert.equal((await request(root + '/members/' + mid, 'owner', 'DELETE')).status, 200)
   assert.equal((await request(member + '/state', 'visitor')).status, 404)
+})
+
+test('共有ファイルの分割転送はホストのGAS保存先を使用し、同期対象になる', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'plot-collab-gas-'))
+  const { db, raw } = database(dir)
+  t.after(() => {
+    raw.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  raw.exec("INSERT INTO workspaces VALUES ('other','別の領域')")
+  const keys = { WORKSPACE: 'local', PLOT_GAS_KEY_HASH: 'a'.repeat(64) }
+  raw
+    .prepare('INSERT INTO gas_state(workspace,folder,key_id) VALUES(?,?,?)')
+    .run('local', 'testFolder1234', keys.PLOT_GAS_KEY_HASH)
+  const owner: Context = {
+    db,
+    workspace: 'local',
+    actor: 'owner',
+    role: 'owner',
+    primaryOwner: true,
+    keys,
+  }
+  const visitor: Context = {
+    db,
+    workspace: 'other',
+    actor: 'visitor',
+    role: 'owner',
+    personal: true,
+    keys,
+  }
+  const app = collaboration(
+    async (req) => (req.headers.get('x-test-user') === 'owner' ? owner : visitor),
+    () => ({ db, keys }),
+  )
+  const req = (path: string, user: string, method = 'GET', body?: BodyInit) =>
+    app.request(path, {
+      method,
+      body,
+      headers: { origin: 'http://localhost', 'x-projects': '1', 'x-test-user': user },
+    })
+  const project = uid()
+  await commit(owner, { op: uid(), base: 0, data: { kind: 'project', id: project, name: 'GAS共有' } })
+  const root = '/project/' + project
+  const issued = await req(
+    root + '/links',
+    'owner',
+    'POST',
+    JSON.stringify({ role: 'editor', invite: false }),
+  )
+  assert.equal(issued.status, 200)
+  const link = '/link/' + (await issued.json()).token
+  const chunk = 512 * 1024
+  const payload = new Uint8Array(chunk + 37).fill(8)
+  const edit = {
+    op: uid(),
+    base: 0,
+    data: {
+      id: uid(),
+      kind: 'file',
+      project,
+      name: 'GAS.bin',
+      bytes: payload.length,
+      hash: await digest(new Blob([payload])),
+    },
+  }
+  const start = await req(link + '/uploads', 'visitor', 'POST', JSON.stringify(edit))
+  assert.equal(start.status, 200, await start.clone().text())
+  assert.equal((await start.json()).chunkSize, chunk)
+  const path = link + '/uploads/' + edit.op + '?pos='
+  assert.equal((await req(path + '0', 'visitor', 'PUT', payload.slice(0, chunk))).status, 200)
+  const done = await req(path + chunk, 'visitor', 'PUT', payload.slice(chunk))
+  assert.equal(done.status, 200, await done.clone().text())
+  assert.equal((await done.json()).done, true)
+  assert.ok(
+    raw
+      .prepare('SELECT 1 FROM gas_entries WHERE workspace=? AND entity=?')
+      .get(owner.workspace, edit.data.id),
+  )
+  assert.equal(
+    raw.prepare('SELECT COUNT(*) AS n FROM items WHERE workspace=?').get(visitor.workspace)?.n,
+    0,
+  )
+  const downloaded = await req(root + '/file/' + edit.data.id, 'owner')
+  assert.equal(downloaded.status, 200)
+  assert.deepEqual(new Uint8Array(await downloaded.arrayBuffer()), payload)
 })
