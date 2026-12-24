@@ -23,9 +23,10 @@ test('メンバーとチャットのタブ、共有リンク発行、行コメ�
     await expect(page.getByLabel('共有リンク', { exact: true })).toHaveCount(0)
   }
   await expect(page.getByRole('button', { name: '無効化' })).toHaveCount(0)
-  await page.getByRole('button', { name: '共有リンクを管理' }).click()
-  await expect(page.getByRole('button', { name: '無効化' })).toBeVisible()
-  await page.getByRole('button', { name: '共有リンクを管理' }).click()
+  await expect(page.getByRole('button', { name: '共有リンクを管理' })).toHaveCount(0)
+  await page.reload()
+  await expect(page.getByRole('button', { name: 'リンクを発行' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '共有リンクを管理' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: '無効化' })).toHaveCount(0)
   await nav.getByRole('link', { name: 'メモ' }).click()
   await page.getByRole('button', { name: '新規作成', exact: true }).click()

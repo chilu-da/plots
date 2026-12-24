@@ -12,7 +12,6 @@ import {
   X,
   Copy,
   Check,
-  GearSix,
   PaperPlaneTilt,
 } from '@phosphor-icons/react'
 import { Button, Empty, Icon, Input, Textarea, size } from './ui'
@@ -27,13 +26,7 @@ import {
 } from './chat-mentions'
 import { ProjectMark } from './project-appearance'
 import { kinds, type Entry } from '../shared/model'
-import {
-  noteLines,
-  type Member,
-  type ProjectLink,
-  type ProjectMessage,
-  type CommentInput,
-} from '../shared/collaboration'
+import { noteLines, type Member, type ProjectMessage, type CommentInput } from '../shared/collaboration'
 import { download, Problem } from './data'
 import './collaboration.css'
 import { ProfileAvatar } from './profile-avatar'
@@ -102,26 +95,17 @@ export function Members({
   refresh: () => void
 }) {
   const issuing = useRef(false)
-  const [links, set] = useState<ProjectLink[]>([]),
-    [role, choose] = useState<Member['role']>('viewer'),
+  const [role, choose] = useState<Member['role']>('viewer'),
     [invite, setInvite] = useState(false),
     [url, setUrl] = useState(''),
-    [manage, setManage] = useState(false),
     [copied, setCopied] = useState(false),
     [error, fail] = useState(''),
     [busy, lock] = useState(false)
-  async function load() {
-    if (state.role === 'owner') set(await request<ProjectLink[]>(access, 'links'))
-  }
-  useEffect(() => {
-    void load().catch((e) => fail(errorText(e)))
-  }, [access, state.role])
   async function action(f: () => Promise<void>) {
     lock(true)
     fail('')
     try {
       await f()
-      await load()
       refresh()
     } catch (e) {
       fail(errorText(e))
@@ -181,14 +165,7 @@ export function Members({
     <section className="collab-pane">
       {state.role === 'owner' && (
         <div className="collab-members-block">
-          <div className="collab-share-heading">
-            <h2>共有リンク</h2>
-            {!!links.length && (
-              <Icon label="共有リンクを管理" aria-expanded={manage} onClick={() => setManage(!manage)}>
-                <GearSix />
-              </Icon>
-            )}
-          </div>
+          <h2>共有リンク</h2>
           <div className="collab-share-controls">
             <label className="collab-share-role">
               リンクを知っている人
@@ -230,28 +207,6 @@ export function Members({
               </Icon>
             </div>
           )}
-          {manage &&
-            links.map((l) => (
-              <div className="collab-row" key={l.id}>
-                <span>
-                  {l.invite ? '招待' : '共有'} · {roleName(l.role)}
-                  <small>{new Date(l.created).toLocaleString('ja-JP')}</small>
-                </span>
-                <Button
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={() =>
-                    action(async () => {
-                      await request(access, 'links/' + l.id, { method: 'DELETE' })
-                      setUrl('')
-                      setCopied(false)
-                    })
-                  }
-                >
-                  無効化
-                </Button>
-              </div>
-            ))}
         </div>
       )}
       <div className="collab-members-block">

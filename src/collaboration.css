@@ -396,12 +396,6 @@
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
-.collab-share-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
 .collab-person {
   display: flex;
   align-items: center;
