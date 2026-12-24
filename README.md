@@ -91,3 +91,5 @@ pnpm exec wrangler deploy --dry-run --outdir .wrangler/dry-run
 運営者向けのクラウド設定、認証、連携、無料枠、制限事項は [docs/cloud.md](docs/cloud.md) を参照。設計とテスト方針は [docs/design.md](docs/design.md) を参照。
 
 公開登録環境では D1 の使用量・読み書き上限、Workers の利用状況、外部 API の利用制限を監視する。デプロイ時は本番とプレビューのデータベース・認証設定・連携用の資格情報を分離する。
+
+共同作業機能を本番へ反映する際は、Worker の更新前に D1 の `0010_collaboration.sql` を適用する。既存のデータを削除せず、共有リンク・メンバー・チャット用のテーブルとインデックスを追加するマイグレーションである。
