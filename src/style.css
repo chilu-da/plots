@@ -1021,3 +1021,50 @@ header {
   gap: 0.65rem;
   width: 100%;
 }
+
+/* Sign-in controls retain their provider's identity, independently of app accents. */
+@font-face {
+  font-family: 'Google Sans Login';
+  src: url('./assets/google-sans-login.ttf?no-inline') format('truetype');
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0047, U+0065, U+0067, U+006C, U+006F;
+}
+.login-methods .login-provider {
+  min-height: 40px;
+  padding: 6px 12px;
+  gap: 10px;
+}
+.login-methods .login-google {
+  background-color: #fff;
+  border: 1px solid #747775;
+  border-radius: 4px;
+  color: #1f1f1f;
+  font-family: 'Google Sans Login', var(--font-sans);
+  font-weight: 500;
+  font-size: 14px;
+  line-height: 20px;
+}
+.dark .login-methods .login-google {
+  background-color: #131314;
+  border-color: #8e918f;
+  color: #e3e3e3;
+}
+.login-methods .login-google:hover:not(:disabled) {
+  background-color: #f4f4f4;
+}
+.dark .login-methods .login-google:hover:not(:disabled) {
+  background-color: #242425;
+}
+.login-github-mark {
+  fill: #000;
+}
+.dark .login-github-mark {
+  fill: #fff;
+}
+@media (forced-colors: active) {
+  .login-github-mark, .dark .login-github-mark {
+    fill: ButtonText;
+  }
+}

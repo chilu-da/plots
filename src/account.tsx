@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
-import { SignOut, UserCircle } from '@phosphor-icons/react'
+import { EnvelopeSimple, SignOut, UserCircle } from '@phosphor-icons/react'
 import { api, session, message, post, problem, Problem } from './data'
 import { Button, Form, Icon, Input, value } from './ui'
 import { Brand } from './brand'
+import { GoogleMark, GitHubMark } from './login-marks'
 import { Popover } from 'radix-ui'
 import { integrationNames, type Connection } from './integrations'
 
@@ -102,14 +103,18 @@ export function Login({ error }: { error: unknown }) {
       {options?.enabled && (
         <div className="login-methods">
           {(options.github ?? options.provider === 'github') && (
-            <Button asChild>
-              <a href="/auth/github/start">GitHub でログイン</a>
+            <Button asChild variant="outline" className="login-provider login-github">
+              <a href="/auth/github/start">
+                <GitHubMark />
+                GitHub でログイン
+              </a>
             </Button>
           )}
           {options.firebase && (
             <>
               <Button
                 variant="outline"
+                className="login-provider login-google"
                 disabled={busy || !googleLogin}
                 onClick={async () => {
                   if (!googleLogin) return
@@ -124,9 +129,11 @@ export function Login({ error }: { error: unknown }) {
                   }
                 }}
               >
+                <GoogleMark />
                 Google でログイン
               </Button>
               <Button variant="outline" onClick={() => setMode('login')}>
+                <EnvelopeSimple aria-hidden="true" focusable="false" />
                 メールでログイン
               </Button>
               {options.signup && (
