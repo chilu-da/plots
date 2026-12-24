@@ -60,10 +60,16 @@ async function client(c: Context, item: Entry) {
     if (!res.ok || ((await res.json()) as { private?: boolean }).private !== false)
       fail(403, '公開リポジトリのみ参照できます。')
   }
-  const readOnly = !!credential?.publicOnly
+  const cloudflareReadOnly = (p === 'pages' || p === 'worker') && !!credential
+  const readOnly = !!credential?.publicOnly || cloudflareReadOnly
   const request = async (path: string, method = 'GET', body?: unknown) => {
-    if (p === 'github' && credential?.publicOnly && method !== 'GET')
-      fail(403, 'このGitHub連携は読み取り専用です。')
+    if (readOnly && method !== 'GET')
+      fail(
+        403,
+        cloudflareReadOnly
+          ? 'このCloudflare連携は読み取り専用です。'
+          : 'このGitHub連携は読み取り専用です。',
+      )
     const options: RequestInit = {
       method,
       redirect: 'manual',
@@ -270,7 +276,13 @@ export async function inspect(c: Context, id: string): Promise<Remote[]> {
         environment: d.environment,
         state: d.latest_stage?.status || d.strategy,
         date: d.created_on,
-        action: item.provider === 'pages' && meta?.commit_hash ? 'retry' : undefined,
+        action:
+          item.provider === 'pages' &&
+          meta?.commit_hash &&
+          !call.readOnly &&
+          c.keys.ALLOW_ACTIONS === 'yes'
+            ? 'retry'
+            : undefined,
       })
     }
   }
@@ -293,7 +305,13 @@ export async function execute(c: Context, id: string, body: unknown) {
     .parse(body)
   if (a.version !== item.version) fail(409, '連携先が変更されました。')
   const call = await client(c, item)
-  if (call.readOnly) fail(403, 'このGitHub連携は読み取り専用です。')
+  if (call.readOnly)
+    fail(
+      403,
+      item.provider === 'github'
+        ? 'このGitHub連携は読み取り専用です。'
+        : 'このCloudflare連携は読み取り専用です。',
+    )
   if (a.action === 'merge' && item.provider === 'github') {
     const pr = await call('/pulls/' + a.id)
     if (
