@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type PointerEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type PointerEvent } from 'react'
 import {
   Users,
   LinkSimple,
@@ -7,8 +7,23 @@ import {
   Trash,
   DownloadSimple,
   ArrowBendUpLeft,
+  Image as ImageIcon,
+  ListNumbers,
+  X,
+  Copy,
+  GearSix,
+  PaperPlaneTilt,
 } from '@phosphor-icons/react'
-import { Button, Empty, Form, Input, Textarea, value } from './ui'
+import { Button, Empty, Form, Icon, Input, Textarea, size, value } from './ui'
+import {
+  mentionQuery,
+  rebaseReferences,
+  insertReference,
+  normalizeMention,
+  type ChatReference,
+  type DraftReference,
+  type MentionQuery,
+} from './chat-mentions'
 import { ProjectAppearance, ProjectMark } from './project-appearance'
 import { uid, kinds, type Entry, type Item } from '../shared/model'
 import {
@@ -20,6 +35,7 @@ import {
 } from '../shared/collaboration'
 import { download, Problem } from './data'
 import './collaboration.css'
+import { ProfileAvatar } from './profile-avatar'
 
 type State = {
   project: Entry
@@ -28,8 +44,11 @@ type State = {
   invite: boolean
   items: Entry[]
   members: Member[]
+  ownerIconVersion?: string
 }
 const endpoint = (access: string, path: string) => '/api/collab/' + access + '/' + path
+const avatar = (access: string, version?: string) =>
+  version ? endpoint(access, 'icon/' + version) : undefined
 async function request<T>(access: string, path: string, init: RequestInit = {}) {
   const r = await fetch(endpoint(access, path), {
     ...init,
@@ -80,10 +99,13 @@ export function Members({
   state: State
   refresh: () => void
 }) {
+  const issuing = useRef(false)
   const [links, set] = useState<ProjectLink[]>([]),
     [role, choose] = useState<Member['role']>('viewer'),
     [invite, setInvite] = useState(false),
     [url, setUrl] = useState(''),
+    [manage, setManage] = useState(false),
+    [copied, setCopied] = useState(false),
     [error, fail] = useState(''),
     [busy, lock] = useState(false)
   async function load() {
@@ -105,89 +127,149 @@ export function Members({
       lock(false)
     }
   }
+  useEffect(() => {
+    if (copied) {
+      const timer = setTimeout(() => setCopied(false), 3000)
+      return () => clearTimeout(timer)
+    }
+  }, [copied])
+  async function issueLink() {
+    if (busy || issuing.current) return
+    issuing.current = true
+    setCopied(false)
+    setUrl('')
+    // Create one link; start the clipboard write inside the click gesture for Safari.
+    const created = request<{ token: string }>(access, 'links', json('POST', { role, invite })).then(
+      (result) => location.origin + '/#/share/' + result.token,
+    )
+    let automatic: Promise<boolean> | undefined
+    if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
+      try {
+        automatic = navigator.clipboard
+          .write([
+            new ClipboardItem({
+              'text/plain': created.then((link) => new Blob([link], { type: 'text/plain' })),
+            }),
+          ])
+          .then(
+            () => true,
+            () => false,
+          )
+      } catch {
+        /* Fall back to writeText after issuance. */
+      }
+    }
+    await action(async () => {
+      const link = await created
+      let copiedOK = await automatic
+      if (!copiedOK) {
+        try {
+          await navigator.clipboard.writeText(link)
+          copiedOK = true
+        } catch {
+          copiedOK = false
+        }
+      }
+      setCopied(!!copiedOK)
+      if (!copiedOK) setUrl(link)
+    })
+    issuing.current = false
+  }
   return (
     <section className="collab-pane">
-      <div className="resource-heading">
-        <h2>メンバー</h2>
-      </div>
       {state.role === 'owner' && (
-        <div className="collab-block">
-          <h3>リンク共有・招待</h3>
-          <label>
-            リンクの権限
-            <select value={role} onChange={(e) => choose(e.target.value as Member['role'])}>
-              <option value="viewer">閲覧のみ</option>
-              <option value="editor">編集可能</option>
-            </select>
-          </label>
-          <label className="collab-inline">
-            <input type="checkbox" checked={invite} onChange={(e) => setInvite(e.target.checked)} />
-            メンバーとして参加するための招待リンク
-          </label>
-          <p className="collab-muted">
-            リンクを知っている人はログインなしで閲覧できます。編集・参加にはログインが必要です。
-          </p>
-          <Button
-            disabled={busy}
-            onClick={() =>
-              action(async () => {
-                const result = await request<{ token: string }>(
-                  access,
-                  'links',
-                  json('POST', { role, invite }),
-                )
-                setUrl(location.origin + '/#/share/' + result.token)
-              })
-            }
-          >
-            <LinkSimple />
-            リンクを発行
-          </Button>
+        <div className="collab-members-block">
+          <div className="collab-share-heading">
+            <h2>共有リンク</h2>
+            {!!links.length && (
+              <Icon label="共有リンクを管理" aria-expanded={manage} onClick={() => setManage(!manage)}>
+                <GearSix />
+              </Icon>
+            )}
+          </div>
+          <div className="collab-share-controls">
+            <label className="collab-share-role">
+              リンクを知っている人
+              <select
+                aria-label="リンクを知っている人の権限"
+                value={role}
+                onChange={(e) => choose(e.target.value as Member['role'])}
+              >
+                <option value="viewer">閲覧のみ（ログイン不要）</option>
+                <option value="editor">編集可能（編集はログイン必須）</option>
+              </select>
+            </label>
+            <label className="collab-inline">
+              <input type="checkbox" checked={invite} onChange={(e) => setInvite(e.target.checked)} />
+              メンバー招待（参加はログイン必須）
+            </label>
+          </div>
+          <div className="collab-inline">
+            <Button disabled={busy} onClick={issueLink}>
+              <LinkSimple />
+              リンクを発行
+            </Button>
+            <span role="status" className="collab-muted">
+              {copied ? 'コピーしました' : ''}
+            </span>
+          </div>
           {url && (
             <div className="collab-inline">
               <Input readOnly value={url} aria-label="共有リンク" onFocus={(e) => e.target.select()} />
-              <Button
-                variant="outline"
+              <Icon
+                label="リンクをコピー"
                 onClick={() =>
                   navigator.clipboard
                     .writeText(url)
-                    .catch(() => fail('リンク欄を長押ししてコピーしてください。'))
+                    .then(() => {
+                      setCopied(true)
+                      setUrl('')
+                    })
+                    .catch(() => fail('リンクをコピーできませんでした。'))
                 }
               >
-                コピー
-              </Button>
+                <Copy />
+              </Icon>
             </div>
           )}
-          {links.map((l) => (
-            <div className="collab-row" key={l.id}>
-              <span>
-                {l.invite ? '招待' : '共有'} · {roleName(l.role)}
-                <small>{new Date(l.created).toLocaleString('ja-JP')}</small>
-              </span>
-              <Button
-                variant="ghost"
-                disabled={busy}
-                onClick={() =>
-                  action(async () => {
-                    await request(access, 'links/' + l.id, { method: 'DELETE' })
-                    setUrl('')
-                  })
-                }
-              >
-                無効化
-              </Button>
-            </div>
-          ))}
+          {manage &&
+            links.map((l) => (
+              <div className="collab-row" key={l.id}>
+                <span>
+                  {l.invite ? '招待' : '共有'} · {roleName(l.role)}
+                  <small>{new Date(l.created).toLocaleString('ja-JP')}</small>
+                </span>
+                <Button
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() =>
+                    action(async () => {
+                      await request(access, 'links/' + l.id, { method: 'DELETE' })
+                      setUrl('')
+                      setCopied(false)
+                    })
+                  }
+                >
+                  無効化
+                </Button>
+              </div>
+            ))}
         </div>
       )}
-      <div className="collab-block">
+      <div className="collab-members-block">
+        {state.role === 'owner' && <h2>メンバー</h2>}
         <div className="collab-row">
-          <span>プロジェクト所有者</span>
-          <small>所有者</small>
+          <span className="collab-person">
+            <ProfileAvatar src={avatar(access, state.ownerIconVersion)} />
+            プロジェクト所有者
+          </span>
         </div>
         {state.members.map((m) => (
           <div className="collab-row" key={m.id}>
-            <span>{m.name}</span>
+            <span className="collab-person">
+              <ProfileAvatar src={avatar(access, m.iconVersion)} />
+              {m.name}
+            </span>
             {state.role === 'owner' ? (
               <>
                 <select
@@ -222,7 +304,6 @@ export function Members({
             )}
           </div>
         ))}
-        {!state.members.length && <small>追加されたメンバーはいません。</small>}
       </div>
       {error && <p role="alert">{error}</p>}
     </section>
@@ -284,6 +365,38 @@ function AttachmentView({
       {url && (
         <div
           className={'collab-image ' + (draw ? 'draw' : '')}
+          tabIndex={draw ? 0 : undefined}
+          role={draw ? 'group' : undefined}
+          aria-label={
+            draw ? '画像のマークアップ。矢印で移動、Shiftと矢印でサイズ変更、Deleteで解除' : undefined
+          }
+          onKeyDown={(e) => {
+            if (!draw) return
+            if (e.key === 'Delete' || e.key === 'Backspace') {
+              e.preventDefault()
+              draw(undefined)
+              return
+            }
+            if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return
+            e.preventDefault()
+            const rect = annotation || { x: 0.25, y: 0.25, w: 0.5, h: 0.5 }
+            const dx = e.key === 'ArrowRight' ? 0.02 : e.key === 'ArrowLeft' ? -0.02 : 0
+            const dy = e.key === 'ArrowDown' ? 0.02 : e.key === 'ArrowUp' ? -0.02 : 0
+            const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v))
+            draw(
+              e.shiftKey
+                ? {
+                    ...rect,
+                    w: clamp(rect.w + dx, 0.02, 1 - rect.x),
+                    h: clamp(rect.h + dy, 0.02, 1 - rect.y),
+                  }
+                : {
+                    ...rect,
+                    x: clamp(rect.x + dx, 0, 1 - rect.w),
+                    y: clamp(rect.y + dy, 0, 1 - rect.h),
+                  },
+            )
+          }}
           onPointerDown={(e) => {
             if (!draw) return
             start.current = point(e)
@@ -318,7 +431,6 @@ function AttachmentView({
           )}
         </div>
       )}
-      {draw && <small>画像内をドラッグして強調範囲を指定できます。</small>}
       <Button
         type="button"
         variant="ghost"
@@ -342,18 +454,24 @@ function AttachmentView({
 export function Chat({ access, state }: { access: string; state: State }) {
   const [messages, set] = useState<ProjectMessage[]>([]),
     [body, write] = useState(''),
-    [target, setTarget] = useState(''),
+    [refs, setRefs] = useState<DraftReference[]>([]),
+    [query, setQuery] = useState<MentionQuery>(),
+    [choice, setChoice] = useState(0),
+    [linePicker, showLines] = useState(false),
     [from, setFrom] = useState(''),
     [to, setTo] = useState(''),
-    [mentions, setMentions] = useState<string[]>([]),
     [reply, setReply] = useState(''),
-    [quote, setQuote] = useState(''),
     [annotation, annotate] = useState<CommentInput['annotation']>(),
     [file, attach] = useState<File>(),
     [error, fail] = useState(''),
-    [busy, lock] = useState(false)
+    [busy, lock] = useState(false),
+    [loaded, setLoaded] = useState(false)
   const cursor = useRef(0),
-    fileInput = useRef<HTMLInputElement>(null)
+    fileInput = useRef<HTMLInputElement>(null),
+    editor = useRef<HTMLTextAreaElement>(null),
+    composing = useRef(false),
+    sending = useRef(false),
+    candidatesId = useId()
   const pull = async () => {
     try {
       let batch: ProjectMessage[]
@@ -364,6 +482,7 @@ export function Chat({ access, state }: { access: string; state: State }) {
           set((old) => [...old, ...batch.filter((x) => !old.some((y) => x.id === y.id))])
         }
       } while (batch.length === 100)
+      setLoaded(true)
     } catch (e) {
       fail(errorText(e))
     }
@@ -371,27 +490,146 @@ export function Chat({ access, state }: { access: string; state: State }) {
   useEffect(() => {
     cursor.current = 0
     set([])
+    setLoaded(false)
     void pull()
     const timer = setInterval(() => void pull(), 10000)
     return () => clearInterval(timer)
   }, [access])
-  const people = [{ id: state.project.id, name: '所有者' }, ...state.members]
-  const selected = state.items.find((i) => i.id === target)
-  const quoted = messages.find((m) => m.id === quote)
+  const people = [
+    { id: state.project.id, name: '所有者', iconVersion: state.ownerIconVersion },
+    ...state.members,
+  ]
+  const target = refs.find((r) => r.kind === 'item')
+  const quote = refs.find((r) => r.kind === 'image')
+  const selected = state.items.find((i) => i.id === target?.id)
+  const quoted = messages.find((m) => m.id === quote?.id)
+  const lines =
+    selected?.kind === 'note' && selected.noteFormat !== 'board' ? noteLines(selected) : undefined
   const writable = state.signedIn && state.role !== 'viewer'
+  const allCandidates: ChatReference[] = [
+    ...people.map((p): ChatReference => ({
+      kind: 'person',
+      id: p.id,
+      name: p.name,
+      detail: 'メンバー',
+    })),
+    ...state.items
+      .filter((i) => i.id !== state.project.id && (!target || target.id === i.id))
+      .map((i): ChatReference => ({ kind: 'item', id: i.id, name: i.name, detail: kinds[i.kind] })),
+    ...messages
+      .filter((m) => imageMime(m.attachment?.mime) && (!quote || quote.id === m.id))
+      .map((m): ChatReference => ({
+        kind: 'image',
+        id: m.id,
+        name: m.attachment!.name,
+        detail: m.name,
+      })),
+  ]
+  const needle = normalizeMention(query?.text || '')
+  const candidates = query
+    ? allCandidates
+        .filter((c) => normalizeMention(c.name + ' ' + c.detail).includes(needle))
+        .slice(0, 30)
+    : []
+  const active = Math.min(choice, candidates.length - 1)
+  function updateQuery(next: string, at: number, nextRefs = refs) {
+    if (composing.current) return
+    setQuery(mentionQuery(next, at, nextRefs))
+    setChoice(0)
+  }
+  function change(next: string, caret: number) {
+    const nextRefs = rebaseReferences(body, next, refs)
+    write(next)
+    setRefs(nextRefs)
+    if (quote && !nextRefs.some((r) => r.kind === 'image' && r.id === quote.id)) annotate(undefined)
+    if (target && !nextRefs.some((r) => r.kind === 'item' && r.id === target.id)) showLines(false)
+    updateQuery(next, caret, nextRefs)
+  }
+  function selectReference(entry: ChatReference, range = query) {
+    if (
+      entry.kind === 'person' &&
+      !refs.some((r) => r.kind === 'person' && r.id === entry.id) &&
+      new Set(refs.filter((r) => r.kind === 'person').map((r) => r.id)).size >= 30
+    ) {
+      fail('メンションは30人までです。')
+      return
+    }
+    if (!range) {
+      const at = editor.current?.selectionStart ?? body.length
+      range = { start: at, end: editor.current?.selectionEnd ?? at, text: '' }
+    }
+    const result = insertReference(body, refs, range, entry)
+    if (result.body.length > 4000) {
+      fail('メッセージは4000文字までです。')
+      return
+    }
+    write(result.body)
+    setRefs(result.refs)
+    setQuery(undefined)
+    setChoice(0)
+    requestAnimationFrame(() => {
+      editor.current?.focus()
+      editor.current?.setSelectionRange(result.caret, result.caret)
+    })
+  }
+  function quoteImage(m: ProjectMessage) {
+    if (quote && quote.id !== m.id) {
+      fail('引用する画像は1件までです。')
+      return
+    }
+    if (!quote) selectReference({ kind: 'image', id: m.id, name: m.attachment!.name, detail: m.name })
+    annotate(undefined)
+  }
+  function clearQuote() {
+    if (!quote) return
+    change(body.slice(0, quote.start) + body.slice(quote.end), quote.start)
+    setQuery(undefined)
+  }
+  function chooseLines() {
+    setFrom(String(target?.from ?? ''))
+    setTo(String(target?.to ?? ''))
+    setQuery(undefined)
+    showLines(!linePicker)
+  }
+  function saveLines() {
+    if (!target || !lines) return
+    const first = Number(from),
+      last = Number(to || from)
+    if (
+      from &&
+      (!Number.isInteger(first) ||
+        !Number.isInteger(last) ||
+        first < 1 ||
+        last < first ||
+        last > lines.length)
+    ) {
+      fail('1〜' + lines.length + '行の範囲を指定してください。')
+      return
+    }
+    setRefs((old) =>
+      old.map((r) =>
+        r === target ? { ...r, from: from ? first : undefined, to: from ? last : undefined } : r,
+      ),
+    )
+    showLines(false)
+    fail('')
+    editor.current?.focus()
+  }
   async function submit(e: FormEvent) {
     e.preventDefault()
+    if (composing.current || sending.current || (!body.trim() && !file && !quote)) return
+    sending.current = true
     lock(true)
     fail('')
     try {
       const comment: CommentInput = {
         body,
-        mentions,
-        target: target || undefined,
-        from: from ? Number(from) : undefined,
-        to: to ? Number(to) : undefined,
+        mentions: [...new Set(refs.filter((r) => r.kind === 'person').map((r) => r.id))],
+        target: target?.id,
+        from: target?.from,
+        to: target?.to,
         reply: reply || undefined,
-        quoteImage: quote || undefined,
+        quoteImage: quote?.id,
         annotation,
       }
       const form = new FormData()
@@ -399,12 +637,10 @@ export function Chat({ access, state }: { access: string; state: State }) {
       if (file) form.set('file', file)
       await request(access, 'messages', { method: 'POST', body: form })
       write('')
-      setTarget('')
-      setFrom('')
-      setTo('')
-      setMentions([])
+      setRefs([])
+      setQuery(undefined)
+      showLines(false)
       setReply('')
-      setQuote('')
       annotate(undefined)
       attach(undefined)
       if (fileInput.current) fileInput.current.value = ''
@@ -412,217 +648,339 @@ export function Chat({ access, state }: { access: string; state: State }) {
     } catch (e) {
       fail(errorText(e))
     } finally {
+      sending.current = false
       lock(false)
     }
   }
   return (
-    <section className="collab-pane">
-      <div className="resource-heading">
-        <h2>チャット</h2>
-      </div>
+    <section className="collab-pane collab-chat">
       <div className="collab-messages">
-        {!messages.length && <Empty>メッセージはありません</Empty>}
+        {!loaded && !error && <small role="status">読み込み中</small>}
+        {loaded && !messages.length && !writable && <Empty>メッセージはありません</Empty>}
         {messages.map((m) => {
           const referred = state.items.find((i) => i.id === m.target),
             q = messages.find((x) => x.id === m.quoteImage),
             r = messages.find((x) => x.id === m.reply)
+          const mentionNames = m.mentions.map(
+            (id) => people.find((p) => p.id === id)?.name || '退会済みメンバー',
+          )
+          const missingNames = mentionNames.filter((name) => !m.body.includes('@' + name))
+          const oldVersion = referred && m.targetVersion !== referred.version
+          const showTarget =
+            m.target && (!referred || !m.body.includes('@' + referred.name) || m.from || oldVersion)
           return (
             <article className="collab-message" key={m.id}>
-              <div className="collab-row">
+              <div className="collab-message-header">
+                <ProfileAvatar src={avatar(access, m.iconVersion)} />
                 <strong>{m.name}</strong>
                 <small>{new Date(m.created).toLocaleString('ja-JP')}</small>
+                {writable && (
+                  <div className="collab-message-actions">
+                    <Icon
+                      label="返信"
+                      onClick={() => {
+                        setReply(m.id)
+                        editor.current?.focus()
+                      }}
+                    >
+                      <ArrowBendUpLeft />
+                    </Icon>
+                    {imageMime(m.attachment?.mime) && (
+                      <Icon label="画像を引用・マークアップ" onClick={() => quoteImage(m)}>
+                        <PencilSimple />
+                      </Icon>
+                    )}
+                  </div>
+                )}
               </div>
               {r && (
                 <blockquote>
                   {r.name}：{r.body}
                 </blockquote>
               )}
-              {m.target && (
+              {showTarget && (
                 <small className="collab-target">
                   {referred?.name || '削除済み項目'}
                   {m.from ? ' · ' + m.from + '〜' + m.to + '行' : ''}
-                  {referred && m.targetVersion !== referred.version ? '（旧版へのコメント）' : ''}
+                  {oldVersion ? '（旧版へのコメント）' : ''}
                 </small>
               )}
-              {!!m.mentions.length && (
+              {!!missingNames.length && (
                 <div className="collab-mentions">
-                  {m.mentions.map((id) => (
-                    <span key={id}>@{people.find((p) => p.id === id)?.name || '退会済みメンバー'}</span>
+                  {missingNames.map((name, i) => (
+                    <span key={i}>@{name}</span>
                   ))}
                 </div>
               )}
               <div className="collab-body">{m.body}</div>
               {m.attachment && <AttachmentView access={access} m={m} />}
               {q?.attachment && <AttachmentView access={access} m={q} annotation={m.annotation} />}
-              {writable && (
-                <div className="collab-inline">
-                  <Button variant="ghost" size="sm" onClick={() => setReply(m.id)}>
-                    <ArrowBendUpLeft />
-                    返信
-                  </Button>
-                  {imageMime(m.attachment?.mime) && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        setQuote(m.id)
-                        annotate(undefined)
-                      }}
-                    >
-                      <PencilSimple />
-                      画像を引用・マークアップ
-                    </Button>
-                  )}
-                </div>
-              )}
             </article>
           )
         })}
       </div>
       {writable ? (
-        <form className="collab-block" onSubmit={submit}>
+        <form className="collab-composer" onSubmit={submit}>
           {reply && (
-            <div className="collab-inline">
-              <small>返信：{messages.find((m) => m.id === reply)?.body.slice(0, 60)}</small>
-              <Button type="button" variant="ghost" onClick={() => setReply('')}>
-                解除
-              </Button>
+            <div className="collab-draft-item">
+              <ArrowBendUpLeft />
+              <span>{messages.find((m) => m.id === reply)?.body.slice(0, 120)}</span>
+              <Icon label="返信を解除" onClick={() => setReply('')}>
+                <X />
+              </Icon>
             </div>
           )}
           {quoted?.attachment && (
-            <>
+            <div className="collab-draft-quote">
               <AttachmentView access={access} m={quoted} annotation={annotation} draw={annotate} />
-              <Button
-                type="button"
-                variant="ghost"
+              <Icon label="引用を解除" onClick={clearQuote}>
+                <X />
+              </Icon>
+            </div>
+          )}
+          {file && (
+            <div className="collab-draft-item">
+              <Paperclip />
+              <span>{file.name}</span>
+              <small>{size(file.size)}</small>
+              <Icon
+                label="添付を解除"
                 onClick={() => {
-                  setQuote('')
-                  annotate(undefined)
+                  attach(undefined)
+                  if (fileInput.current) fileInput.current.value = ''
                 }}
               >
-                引用を解除
-              </Button>
-            </>
+                <X />
+              </Icon>
+            </div>
           )}
-          <label>
-            コメント対象
-            <select
-              value={target}
-              onChange={(e) => {
-                setTarget(e.target.value)
-                setFrom('')
-                setTo('')
-              }}
-            >
-              <option value="">プロジェクト全体</option>
-              {state.items
-                .filter((i) => i.id !== state.project.id)
-                .map((i) => (
-                  <option key={i.id} value={i.id}>
-                    {i.name}
-                  </option>
-                ))}
-            </select>
-          </label>
-          {selected?.kind === 'note' && selected.noteFormat !== 'board' && (
-            <>
-              <div className="collab-line-preview">
-                {noteLines(selected).map((line, i) => (
-                  <div
-                    key={i}
-                    data-selected={!!from && i + 1 >= Number(from) && i + 1 <= Number(to || from)}
-                    onClick={() => {
-                      setFrom(String(i + 1))
-                      setTo(String(i + 1))
-                    }}
-                  >
-                    <span>{i + 1}</span>
-                    {line || ' '}
-                  </div>
-                ))}
-              </div>
-              <div className="collab-inline">
-                <label>
-                  開始行
-                  <Input
-                    type="number"
-                    min="1"
-                    max={noteLines(selected).length}
-                    value={from}
-                    onChange={(e) => setFrom(e.target.value)}
-                  />
-                </label>
-                <label>
-                  終了行
-                  <Input
-                    type="number"
-                    min={from || '1'}
-                    max={noteLines(selected).length}
-                    value={to}
-                    onChange={(e) => setTo(e.target.value)}
-                  />
-                </label>
-              </div>
-            </>
-          )}
-          <label>
-            メンション
-            <select
-              value=""
-              onChange={(e) => {
-                if (e.target.value && !mentions.includes(e.target.value))
-                  setMentions([...mentions, e.target.value])
-              }}
-            >
-              <option value="">@ メンバーを選択</option>
-              {people.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <div className="collab-mentions">
-            {mentions.map((id) => (
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                key={id}
-                onClick={() => setMentions(mentions.filter((x) => x !== id))}
+          <div className="collab-composer-field">
+            {query && (
+              <div
+                className="collab-suggestions"
+                id={candidatesId}
+                role="listbox"
+                aria-label="メンション候補"
               >
-                @{people.find((p) => p.id === id)?.name} ×
-              </Button>
-            ))}
-          </div>
-          <Textarea
-            aria-label="メッセージ"
-            value={body}
-            onChange={(e) => write(e.target.value)}
-            placeholder="メッセージを入力"
-            maxLength={4000}
-            rows={3}
-          />
-          <div className="collab-inline">
-            <label className="collab-inline">
-              <Paperclip />
+                {candidates.length ? (
+                  candidates.map((c, i) => {
+                    const item = c.kind === 'item' && state.items.find((x) => x.id === c.id)
+                    return (
+                      <button
+                        key={c.kind + c.id}
+                        id={candidatesId + '-' + i}
+                        type="button"
+                        role="option"
+                        aria-selected={active === i}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => selectReference(c)}
+                      >
+                        {item ? (
+                          <ProjectMark item={item} />
+                        ) : c.kind === 'image' ? (
+                          <ImageIcon />
+                        ) : (
+                          <ProfileAvatar
+                            src={avatar(access, people.find((p) => p.id === c.id)?.iconVersion)}
+                            size={24}
+                          />
+                        )}
+                        <span>{c.name}</span>
+                        <small>{c.detail}</small>
+                      </button>
+                    )
+                  })
+                ) : (
+                  <small className="collab-no-results">該当なし</small>
+                )}
+              </div>
+            )}
+            <Textarea
+              ref={editor}
+              aria-label="メッセージ"
+              aria-autocomplete="list"
+              aria-controls={query ? candidatesId : undefined}
+              aria-activedescendant={query && active >= 0 ? candidatesId + '-' + active : undefined}
+              value={body}
+              onChange={(e) => change(e.target.value, e.target.selectionStart)}
+              onClick={(e) => updateQuery(e.currentTarget.value, e.currentTarget.selectionStart)}
+              onKeyUp={(e) => {
+                if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key))
+                  updateQuery(e.currentTarget.value, e.currentTarget.selectionStart)
+              }}
+              onCompositionStart={() => {
+                composing.current = true
+                setQuery(undefined)
+              }}
+              onCompositionEnd={(e) => {
+                composing.current = false
+                updateQuery(e.currentTarget.value, e.currentTarget.selectionStart)
+              }}
+              onKeyDown={(e) => {
+                if (composing.current || e.nativeEvent.isComposing) return
+                if (query && e.key === 'Escape') {
+                  e.preventDefault()
+                  setQuery(undefined)
+                  return
+                }
+                if (
+                  query &&
+                  candidates.length &&
+                  ['ArrowDown', 'ArrowUp', 'Enter', 'Tab'].includes(e.key)
+                ) {
+                  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                    e.preventDefault()
+                    setChoice(
+                      (active + (e.key === 'ArrowDown' ? 1 : candidates.length - 1)) % candidates.length,
+                    )
+                    requestAnimationFrame(() =>
+                      document
+                        .getElementById(
+                          candidatesId +
+                            '-' +
+                            ((active + (e.key === 'ArrowDown' ? 1 : candidates.length - 1)) %
+                              candidates.length),
+                        )
+                        ?.scrollIntoView({ block: 'nearest' }),
+                    )
+                  } else {
+                    e.preventDefault()
+                    selectReference(candidates[active])
+                  }
+                }
+              }}
+              placeholder="メッセージ"
+              maxLength={4000}
+              rows={2}
+              disabled={busy}
+            />
+            <div className="collab-composer-tools">
               <input
                 ref={fileInput}
+                hidden
                 type="file"
                 aria-label="添付ファイル"
-                onChange={(e) => attach(e.target.files?.[0])}
+                onChange={(e) => {
+                  const chosen = e.currentTarget.files?.[0]
+                  if (chosen && chosen.size > 8 * 1024 * 1024) {
+                    fail('添付は8 MBまでです。')
+                    e.currentTarget.value = ''
+                    return
+                  }
+                  if (chosen) {
+                    attach(chosen)
+                    fail('')
+                  }
+                }}
               />
-            </label>
-            <Button disabled={busy || (!body.trim() && !file && !quote)} type="submit">
-              送信
-            </Button>
+              <Icon
+                label="ファイルを添付（8 MBまで）"
+                disabled={busy}
+                onClick={() => {
+                  setQuery(undefined)
+                  fileInput.current?.click()
+                }}
+              >
+                <Paperclip />
+              </Icon>
+              {lines && (
+                <Icon
+                  label="行範囲を指定"
+                  aria-expanded={linePicker}
+                  disabled={busy}
+                  onClick={chooseLines}
+                >
+                  <ListNumbers />
+                </Icon>
+              )}
+              {target?.from && (
+                <small>
+                  {target.from}〜{target.to}行
+                </small>
+              )}
+              <span className="collab-spacer" />
+              <Button
+                size="icon"
+                aria-label="送信"
+                title="送信"
+                disabled={busy || (!body.trim() && !file && !quote)}
+                type="submit"
+              >
+                <PaperPlaneTilt />
+              </Button>
+            </div>
+            {linePicker && lines && (
+              <div className="collab-suggestions collab-line-picker">
+                <div className="collab-range">
+                  <label>
+                    開始行
+                    <Input
+                      type="number"
+                      min={1}
+                      max={lines.length}
+                      value={from}
+                      onChange={(e) => setFrom(e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    終了行
+                    <Input
+                      type="number"
+                      min={1}
+                      max={lines.length}
+                      value={to}
+                      onChange={(e) => setTo(e.target.value)}
+                    />
+                  </label>
+                  <Icon label="閉じる" onClick={() => showLines(false)}>
+                    <X />
+                  </Icon>
+                </div>
+                <div className="collab-line-preview">
+                  {lines.map((line, i) => (
+                    <button
+                      type="button"
+                      key={i}
+                      data-selected={!!from && i + 1 >= Number(from) && i + 1 <= Number(to || from)}
+                      onClick={() => {
+                        if (from && !to && i + 1 >= Number(from)) setTo(String(i + 1))
+                        else {
+                          setFrom(String(i + 1))
+                          setTo('')
+                        }
+                      }}
+                    >
+                      <span>{i + 1}</span>
+                      {line || ' '}
+                    </button>
+                  ))}
+                </div>
+                <div className="collab-range-actions">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={() => {
+                      setFrom('')
+                      setTo('')
+                      setRefs((old) =>
+                        old.map((r) => (r === target ? { ...r, from: undefined, to: undefined } : r)),
+                      )
+                      showLines(false)
+                    }}
+                  >
+                    解除
+                  </Button>
+                  <Button type="button" onClick={saveLines}>
+                    適用
+                  </Button>
+                </div>
+              </div>
+            )}
           </div>
-          <small>添付は1件につき8 MBまで</small>
+          {error && <p role="alert">{error}</p>}
         </form>
-      ) : (
-        <p className="collab-muted">閲覧のみ。コメントの送信には編集権限とログインが必要です。</p>
-      )}
-      {error && <p role="alert">{error}</p>}
+      ) : null}
+      {!writable && error && <p role="alert">{error}</p>}
     </section>
   )
 }

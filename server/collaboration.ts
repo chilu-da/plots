@@ -13,6 +13,7 @@ import {
 } from '../shared/collaboration.ts'
 import { blobInfo, commit, fail, get, sql, type Context } from './store.ts'
 import { connectedDrive } from './integrations.ts'
+import { iconBytes, profileIcon } from './profile-icons.ts'
 import { gasState, gasStorage, markGasEntry } from './gas.ts'
 
 type Link = { id: string; workspace: string; project: string; role: Member['role']; invite: number }
@@ -64,11 +65,18 @@ async function item(a: Access, id: string) {
   if (!found) unavailable()
   return found
 }
+function ownerSubject(a: Access) {
+  if (a.s.workspace.startsWith('personal-')) return a.s.workspace
+  if (a.s.keys.GITHUB_OWNER_ID) return 'github:' + a.s.keys.GITHUB_OWNER_ID
+  if (a.actor?.workspace === a.s.workspace && a.actor.role === 'owner') return a.actor.actor
+  if (a.s.local) return 'local'
+  return ''
+}
 async function listMembers(a: Access) {
   return (
     await sql(
       a.s,
-      'SELECT id,name,role FROM project_members WHERE workspace=? AND project=? ORDER BY name,id',
+      'SELECT m.id,m.name,m.role,p.version AS iconVersion FROM project_members m LEFT JOIN profile_icons p ON p.subject=m.subject WHERE m.workspace=? AND m.project=? ORDER BY m.name,m.id',
       a.project.id,
     ).all<Member>()
   ).results
@@ -80,6 +88,7 @@ type MessageRow = {
   body: string
   created: number
   details: string
+  iconVersion?: string
 }
 const message = (r: MessageRow): ProjectMessage => {
   const { details, ...rest } = r
@@ -88,7 +97,7 @@ const message = (r: MessageRow): ProjectMessage => {
 async function findMessage(a: Access, id: string) {
   const row = await sql(
     a.s,
-    'SELECT cursor,id,name,body,created,details FROM project_messages WHERE workspace=? AND project=? AND id=?',
+    'SELECT m.cursor,m.id,m.name,m.body,m.created,m.details,p.version AS iconVersion FROM project_messages m LEFT JOIN profile_icons p ON p.subject=m.actor WHERE m.workspace=? AND m.project=? AND m.id=?',
     a.project.id,
     id,
   ).first<MessageRow>()
@@ -254,6 +263,27 @@ export function collaboration<E extends object>(
       invite: !!a.invite,
       items: await entries(a),
       members: await listMembers(a),
+      ownerIconVersion: (await profileIcon(a.s, ownerSubject(a)))?.version,
+    })
+  })
+  app.get('/:mode/:id/icon/:version', async (c) => {
+    const a = c.var.access
+    const version = idSchema.parse(c.req.param('version'))
+    // Only identities in this shared project may be queried; never expose subject IDs.
+    const row = await a.s.db
+      .prepare(
+        'SELECT data FROM profile_icons p WHERE p.version=? AND (p.subject=? OR EXISTS(SELECT 1 FROM project_members m WHERE m.workspace=? AND m.project=? AND m.subject=p.subject) OR EXISTS(SELECT 1 FROM project_messages m WHERE m.workspace=? AND m.project=? AND m.actor=p.subject))',
+      )
+      .bind(version, ownerSubject(a), a.s.workspace, a.project.id, a.s.workspace, a.project.id)
+      .first<{ data: string }>()
+    if (!row) unavailable()
+    return new Response(iconBytes(row.data), {
+      headers: {
+        'Content-Type': 'image/png',
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'no-referrer',
+      },
     })
   })
   app.get('/:mode/:id/links', async (c) => {
@@ -373,7 +403,7 @@ export function collaboration<E extends object>(
       .parse(c.req.query('after') || 0)
     const { results } = await sql(
       a.s,
-      'SELECT cursor,id,name,body,created,details FROM project_messages WHERE workspace=? AND project=? AND cursor>? ORDER BY cursor LIMIT 100',
+      'SELECT m.cursor,m.id,m.name,m.body,m.created,m.details,p.version AS iconVersion FROM project_messages m LEFT JOIN profile_icons p ON p.subject=m.actor WHERE m.workspace=? AND m.project=? AND m.cursor>? ORDER BY m.cursor LIMIT 100',
       a.project.id,
       after,
     ).all<MessageRow>()

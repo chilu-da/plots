@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
-import { EnvelopeSimple, SignOut, UserCircle } from '@phosphor-icons/react'
+import { useEffect, useRef, useState } from 'react'
+import { EnvelopeSimple, SignOut, PencilSimple, Trash } from '@phosphor-icons/react'
+import { ProfileAvatar, profileImage } from './profile-avatar'
 import { api, session, message, post, problem, Problem } from './data'
 import { Button, Form, Icon, Input, value } from './ui'
 import { Brand } from './brand'
@@ -8,11 +9,27 @@ import { Popover } from 'radix-ui'
 import { integrationNames, type Connection } from './integrations'
 
 export function AccountMenu({ route }: { route: string }) {
+  const [icon, setIcon] = useState<string>()
+  useEffect(() => {
+    let active = true
+    const reload = () =>
+      api<{ icon?: string }>('account')
+        .then((r) => {
+          if (active) setIcon(r.icon)
+        })
+        .catch(() => {})
+    void reload()
+    window.addEventListener('plot:profile-changed', reload)
+    return () => {
+      active = false
+      window.removeEventListener('plot:profile-changed', reload)
+    }
+  }, [])
   return (
     <Popover.Root key={route}>
       <Popover.Trigger asChild>
         <Icon label="アカウント">
-          <UserCircle />
+          <ProfileAvatar src={icon} size={24} />
         </Icon>
       </Popover.Trigger>
       <Popover.Portal>
@@ -33,7 +50,9 @@ export function AccountMenu({ route }: { route: string }) {
           </Popover.Close>
           {session.storage !== 'local' && (
             <form method="post" action="/auth/logout">
-              <button type="submit" className="text-destructive">ログアウト</button>
+              <button type="submit" className="text-destructive">
+                ログアウト
+              </button>
             </form>
           )}
         </Popover.Content>
@@ -87,7 +106,8 @@ export function Login({ error }: { error: unknown }) {
     if (code === 'auth/email-already-in-use') return 'このメールアドレスは登録済みです。'
     if (code === 'auth/too-many-requests') return 'しばらく時間をおいて再試行してください。'
     if (code === 'auth/invalid-credential') return 'メールアドレスかパスワードを確認してください。'
-    if (code === 'auth/popup-blocked') return 'このサイトのポップアップを許可してから再試行してください。'
+    if (code === 'auth/popup-blocked')
+      return 'このサイトのポップアップを許可してから再試行してください。'
     if (code === 'auth/popup-closed-by-user') return ''
     if (error instanceof Problem) return error.message
     if (code && /^auth\/[a-z-]+$/.test(code))
@@ -219,11 +239,29 @@ export function Account() {
     workspace?: string
     role: Role
     name?: string
+    icon?: string
     provider: 'local' | 'github' | 'access' | 'google' | 'email'
   }>()
   const [connections, setConnections] = useState<Connection[]>([])
   const [editingName, setEditingName] = useState(false)
+  const [iconBusy, setIconBusy] = useState(false)
+  const iconInput = useRef<HTMLInputElement>(null)
   const [error, show] = useState('')
+  async function saveIcon(file: File | null) {
+    setIconBusy(true)
+    show('')
+    try {
+      const icon = file ? await profileImage(file) : null
+      const result = await post<{ icon: string | null }>('account/icon', { icon })
+      setInfo((previous) => previous && { ...previous, icon: result.icon || undefined })
+      window.dispatchEvent(new Event('plot:profile-changed'))
+    } catch (e) {
+      show(message(e))
+    } finally {
+      setIconBusy(false)
+      if (iconInput.current) iconInput.current.value = ''
+    }
+  }
   const remote = session.storage !== 'local'
   async function reload() {
     const [profile, services] = await Promise.all([
@@ -240,6 +278,37 @@ export function Account() {
     <>
       <div className="line">
         ワークスペース<span>{info?.workspace}</span>
+      </div>
+      <div className="line">
+        <div className="profile-icon-setting">
+          <ProfileAvatar src={info?.icon} size={56} />
+          アイコン
+        </div>
+        <div className="profile-icon-setting">
+          <input
+            type="file"
+            hidden
+            accept="image/*"
+            aria-label="プロフィール画像"
+            ref={iconInput}
+            onChange={(e) => {
+              const file = e.currentTarget.files?.[0]
+              if (file) void saveIcon(file)
+            }}
+          />
+          <Icon
+            label="アイコンを変更"
+            onClick={() => iconInput.current?.click()}
+            disabled={iconBusy || !info}
+          >
+            <PencilSimple />
+          </Icon>
+          {info?.icon && (
+            <Icon label="アイコンを削除" disabled={iconBusy} onClick={() => void saveIcon(null)}>
+              <Trash />
+            </Icon>
+          )}
+        </div>
       </div>
       <div className="line">
         <div>

@@ -27,6 +27,7 @@ export type Keys = IntegrationKeys & {
   WORKSPACE?: string
   PLOT_GAS_KEY_HASH?: string
   GITHUB_TOKEN?: string
+  GITHUB_OWNER_ID?: string
   CF_API_TOKEN?: string
   CF_ACCOUNT?: string
   FIGMA_TOKEN?: string

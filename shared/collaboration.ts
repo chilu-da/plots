@@ -30,9 +30,10 @@ export type ProjectMessage = CommentInput & {
   name: string
   created: number
   attachment?: Attachment
+  iconVersion?: string
   targetVersion?: number
 }
-export type Member = { id: string; name: string; role: 'viewer' | 'editor' }
+export type Member = { id: string; name: string; role: 'viewer' | 'editor'; iconVersion?: string }
 export type ProjectLink = { id: string; role: Member['role']; invite: number; created: number }
 
 // Logical lines, not viewport wrapping: use the same definition for client and server.

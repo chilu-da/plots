@@ -1,6 +1,8 @@
 import { test, expect } from '@playwright/test'
 test('メンバーとチャットのタブ、共有リンク発行、行コメント、ボード削除、スマホの形式選択', async ({
   page,
+  context,
+  browserName,
 }) => {
   await page.goto('/')
   await page.getByRole('button', { name: '新規作成', exact: true }).click()
@@ -8,9 +10,23 @@ test('メンバーとチャットのタブ、共有リンク発行、行コメ�
   await page.getByRole('button', { name: '作成', exact: true }).click()
   const nav = page.getByRole('navigation', { name: 'プロジェクト内' })
   await nav.getByRole('link', { name: 'メンバー' }).click()
+  if (browserName === 'chromium') await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  const issued = page.waitForResponse(
+    (r) => r.url().endsWith('/links') && r.request().method() === 'POST',
+  )
   await page.getByRole('button', { name: 'リンクを発行' }).click()
-  await expect(page.getByLabel('共有リンク')).toHaveValue(/#\/share\//)
-  const share = await page.getByLabel('共有リンク').inputValue()
+  const { token } = await (await issued).json()
+  const share = new URL('/#/share/' + token, page.url()).href
+  if (browserName === 'chromium') {
+    await expect(page.getByRole('status').filter({ hasText: 'コピーしました' })).toBeVisible()
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(share)
+    await expect(page.getByLabel('共有リンク', { exact: true })).toHaveCount(0)
+  }
+  await expect(page.getByRole('button', { name: '無効化' })).toHaveCount(0)
+  await page.getByRole('button', { name: '共有リンクを管理' }).click()
+  await expect(page.getByRole('button', { name: '無効化' })).toBeVisible()
+  await page.getByRole('button', { name: '共有リンクを管理' }).click()
+  await expect(page.getByRole('button', { name: '無効化' })).toHaveCount(0)
   await nav.getByRole('link', { name: 'メモ' }).click()
   await page.getByRole('button', { name: '新規作成', exact: true }).click()
   await page.setViewportSize({ width: 320, height: 780 })
@@ -29,4 +45,138 @@ test('メンバーとチャットのタブ、共有リンク発行、行コメ�
   await expect(page.getByText('テストコメント', { exact: true })).toBeVisible()
   await page.goto(share)
   await expect(page.getByRole('navigation', { name: 'プロジェクト内' })).toBeVisible()
+})
+
+test('入力欄の@で人・メモ・引用画像を選び、範囲を指定して送信する', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('button', { name: '新規作成', exact: true }).click()
+  await page.getByLabel('プロジェクト名').fill('メンション ' + crypto.randomUUID())
+  await page.getByRole('button', { name: '作成', exact: true }).click()
+  const nav = page.getByRole('navigation', { name: 'プロジェクト内' })
+  await expect(nav).toBeVisible()
+  const projectUrl = page.url()
+  await nav.getByRole('link', { name: 'メモ', exact: true }).click()
+  await page.getByRole('button', { name: '新規作成', exact: true }).click()
+  await page.getByLabel('名前', { exact: true }).fill('議事 メモ')
+  await page.getByRole('radio', { name: 'プレーン', exact: true }).check()
+  await page.getByRole('button', { name: '作成', exact: true }).click()
+  await page.getByLabel('メモ本文').fill('1行目\n2行目\n3行目')
+  await expect(page.locator('.notice')).toHaveCount(0)
+  await page.getByRole('button', { name: 'メモ一覧に戻る' }).click()
+  await nav.getByRole('link', { name: 'チャット', exact: true }).click()
+  await page.setViewportSize({ width: 320, height: 780 })
+  const composer = page.getByLabel('メッセージ', { exact: true })
+  await expect(composer).toBeVisible()
+  await expect(page.getByText('コメント対象', { exact: true })).toHaveCount(0)
+  await expect(page.getByText('メンション', { exact: true })).toHaveCount(0)
+  await expect(page.getByLabel('添付ファイル')).not.toBeVisible()
+  const chooser = page.waitForEvent('filechooser')
+  await page.getByRole('button', { name: 'ファイルを添付（8 MBまで）' }).click()
+  await (
+    await chooser
+  ).setFiles({
+    name: '図面.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X1FkAAAAASUVORK5CYII=',
+      'base64',
+    ),
+  })
+  await expect(page.locator('.collab-draft-item')).toContainText('図面.png')
+  await composer.fill('画像')
+  await page.getByRole('button', { name: '送信', exact: true }).click()
+  await expect(page.locator('.collab-message')).toHaveCount(1)
+  await composer.fill('@')
+  await expect(page.getByRole('listbox', { name: 'メンション候補' })).toBeVisible()
+  await expect(page.getByRole('option', { name: /所有者/ })).toBeVisible()
+  await expect(page.getByRole('option', { name: /議事 メモ/ })).toBeVisible()
+  await expect(
+    page.getByRole('option', { name: /図面.png/ }).filter({ hasNotText: 'ファイル' }),
+  ).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBeTruthy()
+  await composer.press('Enter')
+  await expect(composer).toHaveValue('@所有者 ')
+  await composer.press('End')
+  await composer.pressSequentially('@')
+  await page.getByRole('option', { name: /議事 メモ/ }).click()
+  await expect(composer).toHaveValue('@所有者 @議事 メモ ')
+  await page.getByRole('button', { name: '行範囲を指定' }).click()
+  await page.getByLabel('開始行', { exact: true }).fill('2')
+  await page.getByLabel('終了行', { exact: true }).fill('3')
+  await page.getByRole('button', { name: '適用', exact: true }).click()
+  await expect(page.getByText('2〜3行', { exact: true })).toBeVisible()
+  await composer.press('End')
+  await composer.pressSequentially('@')
+  await page
+    .getByRole('option', { name: /図面.png/ })
+    .filter({ hasNotText: 'ファイル' })
+    .click()
+  await expect(composer).toHaveValue('@所有者 @議事 メモ @図面.png ')
+  await expect(page.locator('.collab-draft-quote img')).toBeVisible()
+  await page.locator('.collab-draft-quote .draw').focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(page.locator('.collab-draft-quote .collab-annotation')).toBeVisible()
+  const received = page.waitForResponse(
+    (r) => r.url().endsWith('/messages') && r.request().method() === 'POST',
+  )
+  await page.getByRole('button', { name: '送信', exact: true }).click()
+  const saved = await (await received).json()
+  expect(saved.mentions).toHaveLength(1)
+  expect(saved.target).toBeTruthy()
+  expect(saved.from).toBe(2)
+  expect(saved.to).toBe(3)
+  expect(saved.quoteImage).toBeTruthy()
+  expect(saved.annotation).toBeTruthy()
+  await expect(page.locator('.collab-message')).toHaveCount(2)
+  await expect(composer).toHaveValue('')
+  await composer.fill('＠所有')
+  await page.getByRole('option', { name: /所有者/ }).click()
+  await composer.fill('削除済みメンション')
+  const removed = page.waitForResponse(
+    (r) => r.url().endsWith('/messages') && r.request().method() === 'POST',
+  )
+  await page.getByRole('button', { name: '送信', exact: true }).click()
+  expect((await (await removed).json()).mentions).toEqual([])
+  await page.reload()
+  await expect(page.locator('.collab-message')).toHaveCount(3)
+  expect(page.url()).toContain(projectUrl.split('#')[1].split('/').slice(0, 3).join('/'))
+})
+
+test('プロフィールのアイコンを設定・永続化し、メンバーとチャットに表示する', async ({ page }) => {
+  await page.goto('/#/settings/account')
+  await expect(page.getByRole('button', { name: 'アイコンを変更' })).toBeEnabled()
+  const png = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 32
+    canvas.height = 32
+    const c = canvas.getContext('2d')!
+    c.fillStyle = '#66A2DE'
+    c.fillRect(0, 0, 32, 32)
+    return canvas.toDataURL('image/png').split(',')[1]
+  })
+  const chooser = page.waitForEvent('filechooser')
+  await page.getByRole('button', { name: 'アイコンを変更' }).click()
+  await (
+    await chooser
+  ).setFiles({ name: 'プロフィール.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') })
+  await expect(page.getByRole('button', { name: 'アイコンを削除' })).toBeVisible()
+  await expect(page.locator('.profile-icon-setting img')).toBeVisible()
+  await page.reload()
+  await expect(page.locator('.profile-icon-setting img')).toBeVisible()
+  await page.goto('/#/projects')
+  await page.getByRole('button', { name: '新規作成', exact: true }).click()
+  await page.getByLabel('プロジェクト名').fill('プロフィール ' + crypto.randomUUID())
+  await page.getByRole('button', { name: '作成', exact: true }).click()
+  const nav = page.getByRole('navigation', { name: 'プロジェクト内' })
+  await nav.getByRole('link', { name: 'メンバー', exact: true }).click()
+  await expect(page.locator('.collab-person img')).toBeVisible()
+  await nav.getByRole('link', { name: 'チャット', exact: true }).click()
+  await page.getByLabel('メッセージ', { exact: true }).fill('プロフィール画像')
+  await page.getByRole('button', { name: '送信', exact: true }).click()
+  await expect(page.locator('.collab-message-header img')).toBeVisible()
+  await page.goto('/#/settings/account')
+  await page.getByRole('button', { name: 'アイコンを削除' }).click()
+  await expect(page.getByRole('button', { name: 'アイコンを削除' })).toHaveCount(0)
+  await page.reload()
+  await expect(page.locator('.profile-icon-setting img')).toHaveCount(0)
 })
