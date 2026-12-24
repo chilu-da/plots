@@ -122,7 +122,7 @@ export function useData() {
       const map = new Map(server)
       for (const p of pending) map.set(p.data.id, project(p))
       return {
-        all: [...map.values()].sort((a, b) => b.modified - a.modified),
+        all: [...map.values()].filter((i) => !i.purged).sort((a, b) => b.modified - a.modified),
         map,
         server,
         pending,
@@ -188,7 +188,9 @@ export async function store(drafts: Draft[], files: { hash: string; blob: Blob }
       if (!parsed.success) problem('名前、URL、タグの長さと形式を確認してください。')
       const data = parsed.data
       const last = await db.pending.where('data.id').equals(data.id).last()
-      const current = last ? last.base + 1 : ((await db.records.get(data.id))?.version ?? 0)
+      const remote = await db.records.get(data.id)
+      if (remote?.purged) problem('この項目は完全削除されています。')
+      const current = last ? last.base + 1 : (remote?.version ?? 0)
       if (current !== version)
         problem('この項目は変更されています。入力内容を控え、開き直してください。')
       const p: Pending = { data, time: Date.now(), base: version, op: uid() }
@@ -307,6 +309,11 @@ async function apply(changes: Change[], advance: boolean) {
   await db.transaction('rw', db.records, db.pending, db.files, db.parts, db.meta, async () => {
     for (const { item, op } of changes) {
       if (((await db.records.get(item.id))?.version ?? 0) < item.version) await db.records.put(item)
+      if (item.purged) {
+        const pending = await db.pending.where('data.id').equals(item.id).toArray()
+        await db.pending.bulkDelete(pending.map((p) => p.seq!))
+        continue
+      }
       const local = await db.pending.where({ op }).first()
       if (local) {
         await db.pending.delete(local.seq!)
@@ -322,6 +329,25 @@ async function apply(changes: Change[], advance: boolean) {
         value: Math.max((await db.meta.get('cursor'))?.value || 0, changes.at(-1)!.cursor),
       })
   })
+}
+export async function purgeTrash(items: Entry[]) {
+  if (!isOwner()) problem('所有者のみ完全削除できます。')
+  await sync(true)
+  if (syncState.busy)
+    await new Promise<void>((resolve) => {
+      const unwatch = watch(() => {
+        if (!syncState.busy) {
+          unwatch()
+          resolve()
+        }
+      })
+    })
+  const result = await post<Change[]>(
+    'trash/purge',
+    items.map(({ id, version }) => ({ id, version })),
+  )
+  await apply(result, false)
+  await sync()
 }
 async function pull() {
   let batch: Change[]

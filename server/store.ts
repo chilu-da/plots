@@ -3,14 +3,14 @@ import type { Change, Entry, Edit, Session } from '../shared/model.ts'
 import { HTTPException } from 'hono/http-exception'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 
+type Statement = {
+  first<T>(): Promise<T | null>
+  all<T>(): Promise<{ results: T[] }>
+  run(): Promise<{ meta: { changes: number } }>
+}
 export interface Database {
-  prepare(sql: string): {
-    bind(...args: (string | number | null)[]): {
-      first<T>(): Promise<T | null>
-      all<T>(): Promise<{ results: T[] }>
-      run(): Promise<{ meta: { changes: number } }>
-    }
-  }
+  prepare(sql: string): { bind(...args: (string | number | null)[]): Statement }
+  batch<T>(statements: Statement[]): Promise<{ results: T[] }[]>
 }
 export interface Storage {
   chunkSize?: number
@@ -88,6 +88,7 @@ export const blobInfo = (c: Context, hash: string) =>
   }>()
 export async function commit(c: Context, { op, base, data }: Edit) {
   writable(c)
+  if (data.purged) fail(403, '完全削除はゴミ箱から操作してください。')
   const encoded = JSON.stringify(data)
   async function replay() {
     const existing = await sql(c, 'SELECT * FROM changes WHERE workspace=? AND op=?', op).first<Row>()
@@ -102,6 +103,12 @@ export async function commit(c: Context, { op, base, data }: Edit) {
     n: number
   }>()
   const old = await get(c, data.id)
+  if (old?.purged) fail(409, 'この項目は完全削除されています。')
+  if (data.deleted) {
+    for (const id of [data.parent, data.project, data.board, data.ref]) {
+      if (id && (await get(c, id))?.purged) fail(409, '参照先は完全削除されています。')
+    }
+  }
   if ((old?.version ?? 0) !== base || (old && old.kind !== data.kind)) fail(409, '別の変更があります。')
   if (data.kind === 'connection') owner(c)
   if (data.kind === 'file' && !c.primaryOwner && !c.local) {
@@ -185,4 +192,57 @@ export async function commit(c: Context, { op, base, data }: Edit) {
   if (duplicate) return duplicate
   if (((await get(c, data.id))?.version ?? 0) !== base) fail(409, '別の変更があります。')
   fail(503, '同時に変更がありました。再試行してください。')
+}
+
+// Keep only a content-free tombstone, so offline devices cannot restore an erased item.
+// A single transaction validates all requested versions, follows owned descendants,
+// and removes historical content and collaboration records.
+export async function purge(c: Context, selections: { id: string; version: number }[]) {
+  owner(c)
+  const tombstones = "SELECT entity FROM items WHERE workspace=? AND json_extract(data,'$.purged')=1"
+  const insert = sql(
+    c,
+    `
+    WITH RECURSIVE scope(workspace, selection) AS (VALUES (?,?)),
+    picked(id, version) AS (
+      SELECT json_extract(value,'$.id'), json_extract(value,'$.version')
+      FROM scope, json_each(selection)
+    ),
+    descendants(id) AS (
+      SELECT picked.id FROM picked
+      UNION
+      SELECT i.entity FROM items i JOIN descendants d
+        ON (i.parent=d.id OR i.project=d.id OR json_extract(i.data,'$.board')=d.id OR json_extract(i.data,'$.ref')=d.id)
+      JOIN scope ON i.workspace=scope.workspace
+      WHERE COALESCE(json_extract(i.data,'$.purged'),0)=0
+    )
+    INSERT INTO changes(workspace,op,entity,version,data,modified,actor)
+    SELECT i.workspace, lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-4'||substr(hex(randomblob(2)),2)||'-8'||substr(hex(randomblob(2)),2)||'-'||hex(randomblob(6))),
+      i.entity, i.version+1,
+      json_object('id',i.entity,'kind',i.kind,'name','削除済み','deleted',json('true'),'purged',json('true')), ?, ?
+    FROM items i JOIN descendants d ON d.id=i.entity JOIN scope ON i.workspace=scope.workspace
+    WHERE NOT EXISTS (
+      SELECT 1 FROM picked p LEFT JOIN items r ON r.workspace=scope.workspace AND r.entity=p.id
+      WHERE r.entity IS NULL OR r.version<>p.version OR COALESCE(json_extract(r.data,'$.deleted'),0)<>1
+        OR COALESCE(json_extract(r.data,'$.purged'),0)=1
+    )
+    RETURNING cursor,op,version,data,modified
+  `,
+    JSON.stringify(selections),
+    Date.now(),
+    c.actor,
+  )
+  const cleanup = [
+    sql(
+      c,
+      `DELETE FROM changes WHERE workspace=? AND entity IN (${tombstones}) AND COALESCE(json_extract(data,'$.purged'),0)=0`,
+      c.workspace,
+    ),
+    ...['project_messages', 'project_links', 'project_members'].map((table) =>
+      sql(c, `DELETE FROM ${table} WHERE workspace=? AND project IN (${tombstones})`, c.workspace),
+    ),
+  ]
+  const [result] = await c.db.batch<Row>([insert, ...cleanup])
+  if (!result.results.length) fail(409, '項目が変更されています。ゴミ箱を開き直してください。')
+  return result.results.map(change)
 }

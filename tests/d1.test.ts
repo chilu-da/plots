@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
 import { generateKeyPair, exportJWK, SignJWT } from 'jose'
 import { authenticate } from '../server/worker.ts'
-import { commit, changes, get, type Database } from '../server/store.ts'
+import { commit, changes, get, purge, type Database } from '../server/store.ts'
 import { uid } from '../shared/model.ts'
 
 test('D1 でマイグレーション、署名と対象の照合、所属の失効、変更の反映を検証', async (t) => {
@@ -63,6 +63,13 @@ test('D1 でマイグレーション、署名と対象の照合、所属の失�
   const saved = await commit(c, { op: uid(), base: 0, data: item })
   assert.equal((await get(c, item.id))?.version, 1)
   assert.deepEqual(await changes(c, 0), [saved])
+  const child = { id: uid(), kind: 'task' as const, project: item.id, name: '消すタスク' }
+  await commit(c, { op: uid(), base: 0, data: child })
+  await commit(c, { op: uid(), base: 1, data: { ...item, deleted: true } })
+  const erased = await purge(c, [{ id: item.id, version: 2 }])
+  assert.equal(erased.length, 2)
+  assert.ok(erased.every((change) => change.item.purged))
+  assert.equal((await changes(c, 0)).length, 2)
   await db.prepare("DELETE FROM memberships WHERE workspace='test'").run()
   await assert.rejects(authenticate(req, env), { status: 403 })
   const visitor = await new SignJWT({ email: 'visitor@example.org' })

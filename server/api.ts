@@ -5,7 +5,7 @@ import { bodyLimit } from 'hono/body-limit'
 import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
 import { CHUNK, editSchema, idSchema, hashSchema, maxBytes, type Session } from '../shared/model.ts'
-import { blobInfo, changes, commit, fail, owner, sql, writable, type Context } from './store.ts'
+import { blobInfo, changes, commit, fail, owner, purge, sql, writable, type Context } from './store.ts'
 import { inspect, execute, inspectDetail, figmaTree, figmaImage } from './services.ts'
 import { accountRoutes, type AuthContext } from './accounts.ts'
 import { connectedDrive, connectionStatus, integrationRoutes } from './integrations.ts'
@@ -96,6 +96,14 @@ export function api<E extends object>(auth: (req: Request, env: E) => Promise<Co
     if (change.item.kind === 'file' && change.item.hash && !change.item.deleted)
       await markGasEntry(s, change.item.id, change.item.hash!)
     return c.json(change)
+  })
+  app.post('/api/trash/purge', async (c) => {
+    const items = z
+      .array(z.strictObject({ id: idSchema, version: z.int().positive() }))
+      .min(1)
+      .max(5000)
+      .parse(await c.req.json())
+    return c.json(await purge(c.var.session, items))
   })
   app.get('/api/files/:id/versions', async (c) => {
     const id = idSchema.parse(c.req.param('id'))

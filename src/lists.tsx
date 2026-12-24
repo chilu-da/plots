@@ -7,6 +7,7 @@ import {
   ArrowUUpLeft,
   Rows,
   SquaresFour,
+  Trash,
 } from '@phosphor-icons/react'
 import {
   Actions,
@@ -15,6 +16,7 @@ import {
   Create,
   date,
   Empty,
+  Form,
   go,
   Heading,
   Icon,
@@ -23,8 +25,8 @@ import {
   Search,
   useFilter,
 } from './ui'
-import { editable, save, type Data } from './data'
-import { kinds, type Entry } from '../shared/model'
+import { editable, isOwner, purgeTrash, save, type Data } from './data'
+import { kinds, visible, type Entry } from '../shared/model'
 import { ProjectMark } from './project-appearance'
 const stateMarks = {
   未着手: 'neutral',
@@ -277,14 +279,17 @@ export function Collection({
   query?: string
 }) {
   const [q, set] = useState(query)
+  const [picked, pick] = useState<string[]>([])
+  const [confirming, confirmPurge] = useState<Entry[]>([])
+  const trash = which === 'trash'
+  const selectable = trash && isOwner()
   const rows = (
     which === 'trash'
-      ? d.all.filter(
-          (i) =>
-            i.deleted &&
-            (!i.parent || !d.map.get(i.parent)?.deleted) &&
-            (!i.project || !d.map.get(i.project)?.deleted),
-        )
+      ? d.all.filter((i) => {
+          const ancestor = i.parent || i.board || i.project
+          const parent = ancestor ? d.map.get(ancestor) : undefined
+          return i.deleted && !i.purged && (!ancestor || (!!parent && visible(parent, d.map)))
+        })
       : available(d).filter((i) =>
           which === 'inbox'
             ? !i.project && i.kind !== 'project' && !i.parent
@@ -293,6 +298,7 @@ export function Collection({
               : true,
         )
   ).filter((i) => matches(i, q))
+  const chosen = rows.filter((i) => picked.includes(i.id))
   return (
     <>
       <Heading title={sections[which]}>
@@ -300,13 +306,87 @@ export function Collection({
       </Heading>
       {which !== 'search' && (
         <div className="bar">
-          <Search label="名前・内容・タグを検索" value={q} change={set} />
+          <Search
+            label="名前・内容・タグを検索"
+            value={q}
+            change={(v) => {
+              set(v)
+              pick([])
+            }}
+          />
+        </div>
+      )}
+      {selectable && rows.length > 0 && (
+        <div className="tools mb-4">
+          <Button
+            variant="ghost"
+            onClick={() => pick(chosen.length === rows.length ? [] : rows.map((i) => i.id))}
+          >
+            {chosen.length === rows.length ? '選択を解除' : 'すべて選択'}
+          </Button>
+          {chosen.length > 0 && (
+            <>
+              <span>{chosen.length}件選択中</span>
+              <Button variant="destructive" onClick={() => confirmPurge(chosen)}>
+                <Trash /> 完全削除
+              </Button>
+            </>
+          )}
         </div>
       )}
       {rows.length ? (
-        <Results rows={rows} d={d} />
+        selectable ? (
+          rows.map((i) => (
+            <div className="row file trash-row" key={i.id} data-selected={picked.includes(i.id)}>
+              <label className="tick">
+                <input
+                  type="checkbox"
+                  aria-label={i.name + 'を選択'}
+                  checked={picked.includes(i.id)}
+                  onChange={(e) =>
+                    pick(e.target.checked ? [...picked, i.id] : picked.filter((id) => id !== i.id))
+                  }
+                />
+              </label>
+              <div className="grow min-w-0">
+                <small>
+                  {kinds[i.kind]} {i.project && context(i, d)}
+                </small>
+                <div className="name">
+                  <ProjectMark item={i} size={20} />
+                  {i.name}
+                </div>
+              </div>
+              <time>{date(i.modified)}</time>
+              <Actions i={i} d={d} />
+              <Icon label={i.name + 'を完全削除'} onClick={() => confirmPurge([i])}>
+                <Trash />
+              </Icon>
+            </div>
+          ))
+        ) : (
+          <Results rows={rows} d={d} />
+        )
       ) : (
         <Empty>{q ? '条件に合う項目はありません' : '項目はありません'}</Empty>
+      )}
+      {confirming.length > 0 && (
+        <Form
+          title={
+            confirming.length === 1
+              ? '「' + confirming[0].name + '」を完全削除しますか？'
+              : confirming.length + '件を完全削除しますか？'
+          }
+          action="完全削除"
+          danger
+          close={() => confirmPurge([])}
+          submit={async () => {
+            await purgeTrash(confirming)
+            pick([])
+          }}
+        >
+          <p>配下の項目や参照カードも削除されます。元に戻すことはできません。</p>
+        </Form>
       )}
     </>
   )

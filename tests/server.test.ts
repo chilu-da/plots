@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { api } from '../server/api.ts'
 import { database, disk, snapshot } from '../server/disk.ts'
 import { authenticate } from '../server/worker.ts'
-import { commit, get, changes, type Context } from '../server/store.ts'
+import { commit, get, changes, purge, type Context } from '../server/store.ts'
 import { inspect, execute } from '../server/services.ts'
 import { match } from '../shared/service.ts'
 import { schema, digest, uid, type Edit, type Item } from '../shared/model.ts'
@@ -308,4 +308,35 @@ test('Drive参照ファイルは元の権限を維持し、バイナリ登録な
   await commit(ctx, edit({ ...f, name: '更新', parent: folder.id }, 1))
   assert.equal((await get(ctx, f.id))?.url, f.url)
   assert.equal((await get(ctx, f.id))?.parent, folder.id)
+})
+
+test('完全削除: 所有者のみ、複数選択、配下と履歴を削除し再同期でも復元不可', async (t) => {
+  const { ctx, request } = setup(t)
+  const a = project(),
+    b = project(),
+    keep = project()
+  const folder: Item = { id: uid(), kind: 'folder', name: '削除するフォルダ', project: a.id }
+  const task: Item = { id: uid(), kind: 'task', name: '秘密の内容', project: a.id, body: '消える内容' }
+  for (const i of [a, b, keep, folder, task]) await commit(ctx, edit(i))
+  await commit(ctx, edit({ ...a, deleted: true }, 1))
+  await commit(ctx, edit({ ...b, deleted: true }, 1))
+  const selection = [
+    { id: a.id, version: 2 },
+    { id: b.id, version: 2 },
+  ]
+  await assert.rejects(purge({ ...ctx, role: 'editor' }, selection), { status: 403 })
+  await assert.rejects(purge(ctx, [...selection, { id: keep.id, version: 1 }]), { status: 409 })
+  assert.equal((await get(ctx, a.id))?.purged, undefined)
+  const res = await request('/api/trash/purge', 'POST', JSON.stringify(selection))
+  assert.equal(res.status, 200)
+  assert.equal((await res.json()).length, 4)
+  for (const i of [a, b, folder, task]) {
+    const tomb = await get(ctx, i.id)
+    assert.equal(tomb?.purged, true)
+    assert.equal(tomb?.name, '削除済み')
+    assert.equal(tomb?.body, undefined)
+    await assert.rejects(commit(ctx, edit(i, tomb!.version)), { status: 409 })
+    assert.equal((await changes(ctx, 0)).filter((c) => c.item.id === i.id).length, 1)
+  }
+  assert.equal((await get(ctx, keep.id))?.name, keep.name)
 })

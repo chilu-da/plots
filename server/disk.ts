@@ -42,12 +42,24 @@ export function database(root: string) {
   raw.exec(
     "INSERT OR IGNORE INTO workspaces VALUES ('local','個人'); INSERT OR IGNORE INTO memberships VALUES ('local','local','owner')",
   )
+  const bound = new WeakMap<object, () => unknown[]>()
   const db: Database = {
+    async batch<T>(statements: ReturnType<ReturnType<Database['prepare']>['bind']>[]) {
+      raw.exec('BEGIN IMMEDIATE')
+      try {
+        const results = statements.map((statement) => ({ results: bound.get(statement)!() as T[] }))
+        raw.exec('COMMIT')
+        return results
+      } catch (e) {
+        raw.exec('ROLLBACK')
+        throw e
+      }
+    },
     prepare(statement) {
       const handle = raw.prepare(statement)
       return {
         bind(...args) {
-          return {
+          const statement = {
             async first<T>() {
               return (handle.get(...args) as T) ?? null
             },
@@ -58,6 +70,8 @@ export function database(root: string) {
               return { meta: { changes: Number(handle.run(...args).changes) } }
             },
           }
+          bound.set(statement, () => handle.all(...args))
+          return statement
         },
       }
     },

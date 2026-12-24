@@ -82,6 +82,7 @@ export const schema = z
     tags: z.array(z.string().trim().min(1).max(40)).max(30).optional(),
     star: z.boolean().optional(),
     deleted: z.boolean().optional(),
+    purged: z.literal(true).optional(),
     archived: z.boolean().optional(),
     project: idSchema.optional(),
     projectIcon: z
@@ -114,6 +115,12 @@ export const schema = z
     target: z.string().max(2000).optional(),
   })
   .refine((i) => {
+    if (i.purged)
+      return (
+        i.deleted === true &&
+        i.name === '削除済み' &&
+        Object.keys(i).every((k) => ['id', 'kind', 'name', 'deleted', 'purged'].includes(k))
+      )
     if (i.kind !== 'note' && (i.noteFormat || i.noteContent !== undefined || i.board)) return false
     if (i.kind === 'project' && (i.project || i.parent)) return false
     if (i.parent && !['file', 'folder'].includes(i.kind)) return false
