@@ -257,3 +257,30 @@ main[data-frame='note'] {
   grid-column: 1/-1;
   padding-block-start: 24px;
 }
+
+.note-formats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  min-width: 0;
+  width: 100%;
+}
+.note-formats label {
+  min-width: 0;
+  padding: 8px;
+  overflow-wrap: anywhere;
+}
+.note-formats label input[type='radio'] {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+}
+.note-formats label svg {
+  flex-shrink: 0;
+}
+@media (max-width: 350px) {
+  .note-formats {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

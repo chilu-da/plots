@@ -17,6 +17,8 @@ import {
   CaretLeft,
   SquaresFour,
   Plugs,
+  ChatCircle,
+  Users,
 } from '@phosphor-icons/react'
 import '@fontsource-variable/noto-sans-jp'
 import './style.css'
@@ -35,17 +37,28 @@ import { integrationNames } from './integrations'
 import { HeaderSearch } from './search'
 import { AccountMenu, Login } from './account'
 import { Brand } from './brand'
+import { ProjectCollaboration, SharedProject, JoinedProjects } from './collaboration'
 
 applyTheme()
 const nav = { projects: 'プロジェクト', files: 'ファイル', tasks: 'タスク', notes: 'メモ' }
 const navIcons = { projects: Folder, files: FileText, tasks: CheckSquare, notes: NotePencil }
-const tabs = { overview: '概要', files: 'ファイル', tasks: 'タスク', notes: 'メモ', connections: '連携' }
+const tabs = {
+  overview: '概要',
+  files: 'ファイル',
+  tasks: 'タスク',
+  notes: 'メモ',
+  connections: '連携',
+  chat: 'チャット',
+  members: 'メンバー',
+}
 const tabIcons = {
   overview: SquaresFour,
   files: FileText,
   tasks: CheckSquare,
   notes: NotePencil,
   connections: Plugs,
+  chat: ChatCircle,
+  members: Users,
 }
 const home = '#/projects'
 const pages = [
@@ -186,6 +199,8 @@ function Page({ d, hash }: { d: Data; hash: string }) {
           ) : (
             <Notes d={d} p={p} />
           )
+        ) : section === 'chat' || section === 'members' ? (
+          <ProjectCollaboration project={p.id} tab={section} />
         ) : section === 'connections' ? (
           <Connections d={d} p={p} />
         ) : (
@@ -194,7 +209,10 @@ function Page({ d, hash }: { d: Data; hash: string }) {
       ) : section === 'notes' ? (
         <Notes d={d} />
       ) : (
-        <Projects d={d} />
+        <>
+          <Projects d={d} />
+          <JoinedProjects />
+        </>
       )}
     </>
   )
@@ -396,12 +414,29 @@ function App() {
 }
 const root = createRoot(document.getElementById('root')!)
 root.render(<Empty>読み込み中</Empty>)
-start()
-  .then(() =>
-    root.render(
-      <IconContext.Provider value={{ size: 20, 'aria-hidden': true }}>
-        <App />
-      </IconContext.Provider>,
-    ),
+const pendingShare = sessionStorage.getItem('plot-share-return')
+if (!location.hash && pendingShare && /^#\/(share|shared)\//.test(pendingShare)) {
+  sessionStorage.removeItem('plot-share-return')
+  location.hash = pendingShare
+}
+const shared = /^#\/(share|shared)\/([a-f0-9-]+)$/.exec(location.hash)
+if (shared) {
+  root.render(
+    <IconContext.Provider value={{ size: 20, 'aria-hidden': true }}>
+      <SharedProject access={(shared[1] === 'share' ? 'link' : 'member') + '/' + shared[2]} />
+    </IconContext.Provider>,
   )
-  .catch((e) => root.render(<Login error={e} />))
+} else
+  start()
+    .then(() =>
+      root.render(
+        <IconContext.Provider value={{ size: 20, 'aria-hidden': true }}>
+          <App />
+        </IconContext.Provider>,
+      ),
+    )
+    .catch((e) => root.render(<Login error={e} />))
+
+window.addEventListener('hashchange', () => {
+  if (/^#\/(share|shared)\//.test(location.hash) !== !!shared) location.reload()
+})

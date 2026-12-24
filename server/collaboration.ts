@@ -1,0 +1,481 @@
+import { Hono } from 'hono'
+import { HTTPException } from 'hono/http-exception'
+import { bodyLimit } from 'hono/body-limit'
+import { z } from 'zod'
+import { CHUNK, digest, editSchema, idSchema, uid, visible, type Entry } from '../shared/model.ts'
+import {
+  noteLines,
+  commentSchema,
+  roleSchema,
+  type Attachment,
+  type Member,
+  type ProjectMessage,
+} from '../shared/collaboration.ts'
+import { blobInfo, commit, fail, get, sql, type Context } from './store.ts'
+import { connectedDrive } from './integrations.ts'
+import { gasState, gasStorage, markGasEntry } from './gas.ts'
+
+type Link = { id: string; workspace: string; project: string; role: Member['role']; invite: number }
+type Access = {
+  s: Context
+  project: Entry
+  actor?: Context
+  role: Context['role']
+  invite?: Link
+  member?: Member
+}
+const hash = async (value: string) => digest(new Blob([value]))
+const key = () => uid() + uid()
+const limit = 8 * 1024 * 1024
+function unavailable(): never {
+  return fail(404, '共有先が見つからないか、共有が終了しました。')
+}
+const canWrite = (a: Access) => {
+  if (!a.actor || a.role === 'viewer') fail(403, '編集権限が必要です。')
+}
+const canManage = (a: Access) => {
+  if (a.role !== 'owner') fail(403, '所有者のみ操作できます。')
+}
+async function displayName(s: Context) {
+  const row = await sql(
+    s,
+    'SELECT name FROM profile_names WHERE workspace=? AND subject=?',
+    s.actor,
+  ).first<{ name: string }>()
+  return row?.name || (s.email ? s.email.split('@')[0] : 'メンバー')
+}
+async function entries(a: Access) {
+  const { results } = await sql(
+    a.s,
+    "SELECT data,version,modified FROM items WHERE workspace=? AND (entity=? OR project=?) AND kind!='connection'",
+    a.project.id,
+    a.project.id,
+  ).all<{ data: string; version: number; modified: number }>()
+  const items: Entry[] = results.map((r) => ({
+    ...JSON.parse(r.data),
+    version: r.version,
+    modified: r.modified,
+  }))
+  const map = new Map(items.map((i) => [i.id, i]))
+  return items.filter((i) => visible(i, map))
+}
+async function item(a: Access, id: string) {
+  const found = (await entries(a)).find((i) => i.id === id)
+  if (!found) unavailable()
+  return found
+}
+async function listMembers(a: Access) {
+  return (
+    await sql(
+      a.s,
+      'SELECT id,name,role FROM project_members WHERE workspace=? AND project=? ORDER BY name,id',
+      a.project.id,
+    ).all<Member>()
+  ).results
+}
+type MessageRow = {
+  cursor: number
+  id: string
+  name: string
+  body: string
+  created: number
+  details: string
+}
+const message = (r: MessageRow): ProjectMessage => {
+  const { details, ...rest } = r
+  return { ...rest, ...JSON.parse(details) }
+}
+async function findMessage(a: Access, id: string) {
+  const row = await sql(
+    a.s,
+    'SELECT cursor,id,name,body,created,details FROM project_messages WHERE workspace=? AND project=? AND id=?',
+    a.project.id,
+    id,
+  ).first<MessageRow>()
+  if (!row) unavailable()
+  return message(row)
+}
+async function storage(a: Access, location?: string) {
+  if (location?.startsWith('gas:')) return gasStorage(a.s)
+  const stored = a.s.storage ?? (await connectedDrive(a.s))
+  if (stored) return stored
+  if (!location) {
+    const state = await gasState({ ...a.s, role: 'owner' })
+    if (state && !state.paused) return gasStorage(a.s)
+  }
+  fail(503, 'ファイル保存先が未接続です。')
+}
+async function upload(a: Access, file: File): Promise<Attachment> {
+  if (file.size > limit) fail(413, '添付ファイルは8 MBまでです。')
+  const h = await digest(file)
+  if (!(await blobInfo(a.s, h))) {
+    const st = await storage(a)
+    const chunkSize = st.chunkSize ?? CHUNK
+    let pos = await st.offset(h, file.size)
+    if (pos === file.size && file.size) pos = Math.floor((pos - 1) / chunkSize) * chunkSize
+    let location: string | undefined
+    do {
+      const result = await st.write(
+        h,
+        file.size,
+        pos,
+        new Uint8Array(await file.slice(pos, pos + chunkSize).arrayBuffer()),
+      )
+      if (result.next <= pos && file.size) fail(503, '転送を再試行してください。')
+      pos = result.next
+      location = result.location
+    } while (pos < file.size)
+    if (!location) fail(503, '転送を完了できませんでした。')
+    await sql(
+      a.s,
+      'INSERT OR IGNORE INTO blobs(workspace,hash,bytes,location) VALUES(?,?,?,?)',
+      h,
+      file.size,
+      location,
+    ).run()
+  }
+  return { hash: h, name: file.name.slice(0, 255), bytes: file.size, mime: file.type.slice(0, 150) }
+}
+export function collaboration<E extends object>(
+  auth: (req: Request, env: E) => Promise<Context>,
+  base: (env: E) => Pick<Context, 'db' | 'keys' | 'storage' | 'local'>,
+) {
+  const app = new Hono<{ Bindings: E; Variables: { access: Access; actor?: Context } }>()
+  app.onError((e, c) =>
+    e instanceof HTTPException
+      ? c.json({ error: e.message }, e.status)
+      : e instanceof z.ZodError || e instanceof SyntaxError
+        ? c.json({ error: '入力内容を確認してください。' }, 400)
+        : c.json({ error: '共同作業のデータに接続できません。' }, 503),
+  )
+  app.use('*', async (c, next) => {
+    c.header('Cache-Control', 'private, no-store')
+    c.header('Referrer-Policy', 'no-referrer')
+    c.header('X-Content-Type-Options', 'nosniff')
+    c.header('Content-Security-Policy', "default-src 'none'; sandbox")
+    const origin = c.req.header('origin')
+    if (origin && origin !== new URL(c.req.url).origin) fail(403, '送信元が一致しません。')
+    if (!['GET', 'HEAD'].includes(c.req.method) && (!origin || c.req.header('x-projects') !== '1'))
+      fail(403, '送信元を確認できません。')
+    let actor: Context | undefined
+    try {
+      actor = await auth(c.req.raw, c.env)
+    } catch (e) {
+      if (!(e instanceof HTTPException) || ![401, 403].includes(e.status)) throw e
+    }
+    c.set('actor', actor)
+    await next()
+  })
+  app.use(
+    '*',
+    bodyLimit({ maxSize: limit + 65536, onError: () => fail(413, '送信サイズが上限を超えています。') }),
+  )
+  app.get('/joined', async (c) => {
+    const actor = c.var.actor
+    if (!actor) fail(401, 'ログインしてください。')
+    const { results } = await actor.db
+      .prepare(
+        "SELECT m.id,m.role,json_extract(i.data,'$.name') AS name FROM project_members m JOIN items i ON i.workspace=m.workspace AND i.entity=m.project WHERE m.subject=? AND COALESCE(json_extract(i.data,'$.deleted'),0)=0 ORDER BY name",
+      )
+      .bind(actor.actor)
+      .all<Member>()
+    return c.json(results)
+  })
+  app.use('/:mode/:id/*', async (c, next) => {
+    const actor = c.var.actor
+    const mode = c.req.param('mode'),
+      id = c.req.param('id')
+    const { db, keys, storage, local } = base(c.env)
+    if (
+      'SITE_ORIGIN' in keys &&
+      typeof keys.SITE_ORIGIN === 'string' &&
+      keys.SITE_ORIGIN !== new URL(c.req.url).origin
+    )
+      fail(403, '利用環境を確認してください。')
+    let workspace: string,
+      projectId: string,
+      role: Context['role'],
+      invite: Link | undefined,
+      member: Member | undefined
+    if (mode === 'project') {
+      if (!actor) fail(401, 'ログインしてください。')
+      workspace = actor.workspace
+      projectId = idSchema.parse(id)
+      role = actor.role
+    } else if (mode === 'link') {
+      if (!/^[0-9a-f-]{72}$/.test(id)) unavailable()
+      const link = await db
+        .prepare('SELECT id,workspace,project,role,invite FROM project_links WHERE token_hash=?')
+        .bind(await hash(id))
+        .first<Link>()
+      if (!link) unavailable()
+      workspace = link.workspace
+      projectId = link.project
+      role = actor ? link.role : 'viewer'
+      if (link.invite) invite = link
+    } else if (mode === 'member') {
+      if (!actor) fail(401, 'ログインしてください。')
+      const m = await db
+        .prepare('SELECT id,workspace,project,name,role FROM project_members WHERE id=? AND subject=?')
+        .bind(idSchema.parse(id), actor.actor)
+        .first<Member & { workspace: string; project: string }>()
+      if (!m) unavailable()
+      workspace = m.workspace
+      projectId = m.project
+      role = m.role
+      member = m
+    } else unavailable()
+    const same = actor?.workspace === workspace
+    if (same && actor.role === 'owner') role = 'owner'
+    // Only storage helpers use primaryOwner; shared edits use a separate restricted context.
+    const s: Context = {
+      ...(same ? actor : undefined),
+      db,
+      keys,
+      storage: storage ?? (same ? actor?.storage : undefined),
+      local: local ?? (same ? actor?.local : undefined),
+      workspace,
+      actor: actor?.actor ?? 'guest',
+      role,
+      primaryOwner: workspace === keys.WORKSPACE,
+      personal: workspace !== keys.WORKSPACE,
+    }
+    const project = await get(s, projectId)
+    if (!project || project.kind !== 'project' || project.deleted) unavailable()
+    c.set('access', { s, project, actor, role, invite, member })
+    await next()
+  })
+  app.get('/:mode/:id/state', async (c) => {
+    const a = c.var.access
+    return c.json({
+      project: a.project,
+      role: a.role,
+      signedIn: !!a.actor,
+      invite: !!a.invite,
+      items: await entries(a),
+      members: await listMembers(a),
+    })
+  })
+  app.get('/:mode/:id/links', async (c) => {
+    const a = c.var.access
+    canManage(a)
+    return c.json(
+      (
+        await sql(
+          a.s,
+          'SELECT id,role,invite,created FROM project_links WHERE workspace=? AND project=? ORDER BY created DESC',
+          a.project.id,
+        ).all()
+      ).results,
+    )
+  })
+  app.post('/:mode/:id/links', async (c) => {
+    const a = c.var.access
+    canManage(a)
+    const { role, invite } = z
+      .object({ role: roleSchema, invite: z.boolean() })
+      .parse(await c.req.json())
+    const token = key(),
+      id = uid()
+    await sql(
+      a.s,
+      'INSERT INTO project_links(workspace,id,token_hash,project,role,invite,created) VALUES(?,?,?,?,?,?,?)',
+      id,
+      await hash(token),
+      a.project.id,
+      role,
+      +invite,
+      Date.now(),
+    ).run()
+    return c.json({ token, id })
+  })
+  app.delete('/:mode/:id/links/:link', async (c) => {
+    const a = c.var.access
+    canManage(a)
+    await sql(
+      a.s,
+      'DELETE FROM project_links WHERE workspace=? AND project=? AND id=?',
+      a.project.id,
+      idSchema.parse(c.req.param('link')),
+    ).run()
+    return c.json({ ok: true })
+  })
+  app.post('/:mode/:id/join', async (c) => {
+    const a = c.var.access
+    if (!a.actor || !a.invite) fail(403, '招待リンクとログインが必要です。')
+    if (a.role === 'owner') fail(409, 'すでに所有者です。')
+    const id = uid()
+    await sql(
+      a.s,
+      'INSERT OR IGNORE INTO project_members(workspace,id,project,subject,name,role) VALUES(?,?,?,?,?,?)',
+      id,
+      a.project.id,
+      a.actor.actor,
+      await displayName(a.actor),
+      a.invite.role,
+    ).run()
+    const m = await sql(
+      a.s,
+      'SELECT id FROM project_members WHERE workspace=? AND project=? AND subject=?',
+      a.project.id,
+      a.actor.actor,
+    ).first<{ id: string }>()
+    return c.json(m)
+  })
+  app.patch('/:mode/:id/members/:member', async (c) => {
+    const a = c.var.access
+    canManage(a)
+    const { role } = z.object({ role: roleSchema }).parse(await c.req.json())
+    await a.s.db
+      .prepare('UPDATE project_members SET role=? WHERE workspace=? AND project=? AND id=?')
+      .bind(role, a.s.workspace, a.project.id, idSchema.parse(c.req.param('member')))
+      .run()
+    return c.json({ ok: true })
+  })
+  app.delete('/:mode/:id/members/:member', async (c) => {
+    const a = c.var.access
+    canManage(a)
+    await sql(
+      a.s,
+      'DELETE FROM project_members WHERE workspace=? AND project=? AND id=?',
+      a.project.id,
+      idSchema.parse(c.req.param('member')),
+    ).run()
+    return c.json({ ok: true })
+  })
+  app.post('/:mode/:id/edit', async (c) => {
+    const a = c.var.access
+    canWrite(a)
+    const edit = editSchema.parse(await c.req.json()),
+      d = edit.data
+    const old = await get(a.s, d.id)
+    if (old) await item(a, old.id)
+    if (
+      d.kind === 'connection' ||
+      (d.kind === 'project' ? d.id !== a.project.id || d.deleted : d.project !== a.project.id)
+    )
+      fail(403, '共有範囲外の変更はできません。')
+    if (d.kind === 'file' && (!old || old.hash !== d.hash || old.bytes !== d.bytes))
+      fail(403, 'ファイル本体の差し替えはできません。')
+    return c.json(
+      await commit(
+        { ...a.s, primaryOwner: d.kind === 'file' && a.s.workspace === a.s.keys.WORKSPACE },
+        edit,
+      ),
+    )
+  })
+  app.get('/:mode/:id/messages', async (c) => {
+    const a = c.var.access
+    const after = z.coerce
+      .number()
+      .int()
+      .nonnegative()
+      .parse(c.req.query('after') || 0)
+    const { results } = await sql(
+      a.s,
+      'SELECT cursor,id,name,body,created,details FROM project_messages WHERE workspace=? AND project=? AND cursor>? ORDER BY cursor LIMIT 100',
+      a.project.id,
+      after,
+    ).all<MessageRow>()
+    return c.json(results.map(message))
+  })
+  app.post('/:mode/:id/messages', async (c) => {
+    const a = c.var.access
+    canWrite(a)
+    const form = await c.req.formData()
+    const input = commentSchema.parse(JSON.parse(String(form.get('comment'))))
+    const file = form.get('file')
+    if (!input.body && !(file instanceof File) && !input.quoteImage)
+      fail(400, 'メッセージまたは添付を入力してください。')
+    let targetVersion: number | undefined
+    if (input.target) {
+      const target = await item(a, input.target)
+      targetVersion = target.version
+      if (input.from && (target.kind !== 'note' || input.to! > noteLines(target).length))
+        fail(422, 'メモの行範囲を確認してください。')
+    }
+    if (input.reply) await findMessage(a, input.reply)
+    if (input.quoteImage) {
+      const quote = await findMessage(a, input.quoteImage)
+      if (!quote.attachment?.mime.match(/^image\/(png|jpeg|gif|webp)$/))
+        fail(422, '引用する画像を確認してください。')
+    }
+    const members = await listMembers(a)
+    if (input.mentions.some((id) => id !== a.project.id && !members.some((m) => m.id === id)))
+      fail(422, 'メンション先を確認してください。')
+    const attachment = file instanceof File ? await upload(a, file) : undefined
+    if (attachment) {
+      const id = uid()
+      const storageContext = {
+        ...a.s,
+        primaryOwner: a.s.workspace === a.s.keys.WORKSPACE,
+        role: 'owner' as const,
+      }
+      await commit(storageContext, {
+        op: uid(),
+        base: 0,
+        data: {
+          id,
+          kind: 'file',
+          project: a.project.id,
+          name: attachment.name || '添付ファイル',
+          bytes: attachment.bytes,
+          hash: attachment.hash,
+          mime: attachment.mime,
+        },
+      })
+      await markGasEntry(storageContext, id, attachment.hash)
+    }
+    const { body, ...details } = input
+    const id = uid()
+    await sql(
+      a.s,
+      'INSERT INTO project_messages(workspace,id,project,actor,name,body,created,details) VALUES(?,?,?,?,?,?,?,?)',
+      id,
+      a.project.id,
+      a.actor!.actor,
+      await displayName(a.actor!),
+      body,
+      Date.now(),
+      JSON.stringify({ ...details, attachment, targetVersion }),
+    ).run()
+    return c.json(await findMessage(a, id))
+  })
+  app.get('/:mode/:id/attachment/:message', async (c) => {
+    const a = c.var.access
+    const m = await findMessage(a, idSchema.parse(c.req.param('message')))
+    if (!m.attachment) unavailable()
+    const info = await blobInfo(a.s, m.attachment.hash)
+    if (!info) unavailable()
+    const res = await (await storage(a, info.location)).read(info.location)
+    if (!res.ok || !res.body) fail(502, 'ファイルを取得できません。')
+    return new Response(res.body, {
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'Content-Disposition': 'attachment',
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+      },
+    })
+  })
+  app.get('/:mode/:id/file/:file', async (c) => {
+    const a = c.var.access,
+      f = await item(a, idSchema.parse(c.req.param('file')))
+    if (f.kind !== 'file') unavailable()
+    const info = await blobInfo(a.s, f.hash!)
+    if (!info) unavailable()
+    const res = await (await storage(a, info.location)).read(info.location)
+    if (!res.ok || !res.body) fail(502, 'ファイルを取得できません。')
+    return new Response(res.body, {
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'Content-Disposition': 'attachment',
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+      },
+    })
+  })
+  return app
+}

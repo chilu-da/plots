@@ -1,6 +1,7 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose'
 import { Hono } from 'hono'
 import { gasApi } from './gas.ts'
+import { collaboration } from './collaboration.ts'
 import { api } from './api.ts'
 import {
   firebaseConfig,
@@ -139,6 +140,10 @@ app.get('/auth/enter', async (c) => {
   }
 })
 app.route('/api/gas-sync', gasApi)
+app.route(
+  '/api/collab',
+  collaboration<Env>(authenticate, (env) => ({ db: env.DB, keys: env })),
+)
 app.route('/', api<Env>(authenticate))
 export default {
   fetch(req: Request, env: Env) {

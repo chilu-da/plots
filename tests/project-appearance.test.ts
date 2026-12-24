@@ -10,5 +10,5 @@ test('プロジェクト外観は旧データ互換で、アイコン名とHEX�
   )
   assert.equal(schema.safeParse({ ...project, projectColor: 'red' }).success, false)
   assert.equal(schema.safeParse({ ...project, projectIcon: '<svg>' }).success, false)
-  assert.equal(schema.safeParse({ ...project, kind: 'task', projectColor: '#AABBCC' }).success, false)
+  assert.equal(schema.safeParse({ ...project, kind: 'task', projectColor: '#AABBCC' }).success, true)
 })

@@ -107,7 +107,6 @@ export const schema = z
   })
   .refine((i) => {
     if (i.kind !== 'note' && (i.noteFormat || i.noteContent !== undefined || i.board)) return false
-    if (i.kind !== 'project' && (i.projectIcon || i.projectColor)) return false
     if (i.kind === 'project' && (i.project || i.parent)) return false
     if (i.parent && !['file', 'folder'].includes(i.kind)) return false
     if (i.kind === 'connection')

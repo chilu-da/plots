@@ -1,8 +1,7 @@
+import { ProjectMark } from './project-appearance'
 import { useEffect, useRef, useState } from 'react'
 import {
   DownloadSimple,
-  File as FileIcon,
-  Folder,
   FolderPlus,
   UploadSimple,
   FileArrowUp,
@@ -423,7 +422,7 @@ export function Files({
                 <div className="grow min-w-0">
                   {i.kind === 'folder' ? (
                     <a className="name" href={link(i)}>
-                      <Folder size={22} />
+                      <ProjectMark item={i} size={22} />
                       {i.name}
                     </a>
                   ) : (
@@ -432,7 +431,7 @@ export function Files({
                       aria-expanded={preview?.id === i.id}
                       onClick={() => open(i.id)}
                     >
-                      <FileIcon size={22} />
+                      <ProjectMark item={i} size={22} />
                       {i.name}
                     </button>
                   )}

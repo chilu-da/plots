@@ -286,8 +286,8 @@ export function Editor({
             assignee: value(f, 'assignee'),
             project: value(f, 'project') || undefined,
           })
-        if (kind === 'project') {
-          i.state = value(f, 'state') as Item['state']
+        if (kind === 'project') i.state = value(f, 'state') as Item['state']
+        if (f.has('projectIcon')) {
           i.projectIcon = value(f, 'projectIcon') || undefined
           i.projectColor = value(f, 'projectColor').toUpperCase() || undefined
         }
@@ -306,7 +306,7 @@ export function Editor({
           defaultValue={item.name}
         />
       </label>
-      {kind === 'project' && <ProjectAppearance item={item} />}
+      <ProjectAppearance item={item} />
       {(kind === 'project' || kind === 'task') && (
         <>
           <label>

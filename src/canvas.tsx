@@ -11,7 +11,7 @@ import {
 } from '@phosphor-icons/react'
 import { content, shapes, uid, type Item, type Entry, safeURL } from '../shared/model'
 import { editable, save, problem, type Data, type Draft } from './data'
-import { available, Button, Form, Icon, Input, link, Textarea, value } from './ui'
+import { available, Button, Form, Icon, Input, link, Textarea, value, Remove } from './ui'
 import { Picture, picture } from './files'
 
 function NoteForm({
@@ -128,6 +128,7 @@ export function Canvas({
   const items = available(d).filter(
     (i) => i.project === p.id && i.kind === 'note' && !i.noteFormat && i.board === boardId,
   )
+  const [removeBoard, setRemoveBoard] = useState(false)
   const [pan, move] = useState<Point>({ x: 0, y: 0 }),
     [zoom, scale] = useState(1)
   const [shape, choose] = useState<NonNullable<Item['shape']>>('sticky')
@@ -317,6 +318,12 @@ export function Canvas({
             </Icon>
           </div>
         )}
+        {editable() && (boardId || items.length > 0) && (
+          <Button variant="ghost" onClick={() => setRemoveBoard(true)}>
+            <Trash />
+            ボードを削除
+          </Button>
+        )}
         <div className="tools ml-auto gap-0">
           <Icon label="縮小" disabled={zoom <= 0.25} onClick={() => magnify(zoom - 0.25)}>
             <Minus />
@@ -329,6 +336,15 @@ export function Canvas({
           </Icon>
         </div>
       </div>
+      {removeBoard && (
+        <Remove
+          items={boardId ? [d.map.get(boardId)!] : items}
+          close={() => setRemoveBoard(false)}
+          after={() => {
+            location.hash = '#/p/' + p.id + '/notes'
+          }}
+        />
+      )}
       <div
         className="board"
         tabIndex={0}

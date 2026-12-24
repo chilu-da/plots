@@ -283,10 +283,21 @@ export function ProjectMark({
   item,
   size = 24,
 }: {
-  item: Pick<Item, 'projectIcon' | 'projectColor'>
+  item: Pick<Item, 'projectIcon' | 'projectColor'> & Partial<Pick<Item, 'kind'>>
   size?: number
 }) {
-  const Mark = icons[byName.get(item.projectIcon || '')?.[0] || 'FolderOpen'] as Icon
+  const Mark = icons[
+    byName.get(item.projectIcon || '')?.[0] ||
+      (item.kind === 'file'
+        ? 'FileText'
+        : item.kind === 'task'
+          ? 'ListChecks'
+          : item.kind === 'note'
+            ? 'NotePencil'
+            : item.kind === 'connection'
+              ? 'Globe'
+              : 'FolderOpen')
+  ] as Icon
   const color = validColor(item.projectColor) ? item.projectColor! : undefined
   return (
     <span
@@ -302,9 +313,23 @@ export function ProjectMark({
     </span>
   )
 }
-export function ProjectAppearance({ item }: { item: Pick<Item, 'projectIcon' | 'projectColor'> }) {
+export function ProjectAppearance({
+  item,
+}: {
+  item: Pick<Item, 'projectIcon' | 'projectColor'> & Partial<Pick<Item, 'kind'>>
+}) {
   const [symbol, setSymbol] = useState(
-    byName.has(item.projectIcon || '') ? item.projectIcon! : 'FolderOpen',
+    byName.has(item.projectIcon || '')
+      ? item.projectIcon!
+      : item.kind === 'file'
+        ? 'FileText'
+        : item.kind === 'task'
+          ? 'ListChecks'
+          : item.kind === 'note'
+            ? 'NotePencil'
+            : item.kind === 'connection'
+              ? 'Globe'
+              : 'FolderOpen',
   )
   const [color, setColor] = useState(item.projectColor || '')
   const [query, search] = useState('')

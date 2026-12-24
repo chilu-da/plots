@@ -10,7 +10,7 @@ import {
 } from '@phosphor-icons/react'
 import { noteFormats, uid, type Entry } from '../shared/model'
 import { editable, save, type Data } from './data'
-import { Actions, available, Button, date, Form, Input, link, Search, value } from './ui'
+import { Actions, available, Button, date, Form, Input, link, Search, value, Remove } from './ui'
 import { ProjectMark } from './project-appearance'
 import './notes.css'
 
@@ -57,6 +57,7 @@ function ProjectSelect({
   )
 }
 export function Notes({ d, p }: { d: Data; p?: Entry }) {
+  const [removing, remove] = useState<Entry[]>([])
   const [creating, create] = useState(false)
   const [format, choose] = useState<Format>('standard')
   const [query, search] = useState('')
@@ -119,7 +120,11 @@ export function Notes({ d, p }: { d: Data; p?: Entry }) {
           <div className="note-file-row" key={i.id}>
             <a href={destination(i)} className="note-file-link">
               <span>
-                <Mark size={23} />
+                {i.projectIcon || i.projectColor ? (
+                  <ProjectMark item={i} size={22} />
+                ) : (
+                  <Mark size={23} />
+                )}
                 <span className="note-name">
                   {i.name}
                   {!p && project && (
@@ -158,12 +163,18 @@ export function Notes({ d, p }: { d: Data; p?: Entry }) {
             <small>ボード</small>
             <small>{date(Math.max(...notes.map((i) => i.modified)))}</small>
           </a>
+          {editable() && (
+            <Button variant="ghost" onClick={() => remove(notes)}>
+              削除
+            </Button>
+          )}
           <CaretRight />
         </div>
       ))}
       {!docs.length && !legacy.length && !!projects.length && (
         <p>{query || filter ? '一致するメモはありません' : 'メモはありません'}</p>
       )}
+      {!!removing.length && <Remove items={removing} close={() => remove([])} />}
       {creating && (
         <Form
           title="メモを作成"

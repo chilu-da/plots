@@ -16,7 +16,7 @@ export default defineConfig({
     actionTimeout: 6000,
   },
   projects: [
-    { name: 'desktop', use: { browserName: 'chromium', viewport: { width: 1280, height: 850 } } },
+    { name: 'desktop', use: { browserName: 'chromium', launchOptions: process.env.PLOT_TEST_CHROMIUM ? {executablePath:process.env.PLOT_TEST_CHROMIUM,args:['--no-sandbox','--disable-gpu']} : undefined, viewport: { width: 1280, height: 850 } } },
     {
       name: 'mobile',
       use: {

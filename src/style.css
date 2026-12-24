@@ -1288,7 +1288,7 @@ main[data-area] .bar {
 @media (max-width: 500px) {
   .app-header[data-frame='project'] .topnav {
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(7, minmax(0, 1fr));
     gap: 0;
     padding: 0.15rem 0.1rem;
   }
@@ -1302,5 +1302,24 @@ main[data-area] .bar {
     padding: 0.3rem 0.08rem;
     font-size: 0.83rem;
     line-height: 1.2;
+  }
+}
+
+[data-area='chat'],
+[data-area='members'] {
+  --area-color: var(--brand);
+}
+@media (max-width: 500px) {
+  .app-header[data-frame='project'] .topnav a {
+    font-size: 0.73rem;
+    min-width: 0;
+    white-space: nowrap;
+    gap: 3px;
+    padding-inline: 0;
+  }
+}
+@media (max-width: 360px) {
+  .app-header[data-frame='project'] .topnav a {
+    font-size: 0.64rem;
   }
 }

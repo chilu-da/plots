@@ -215,6 +215,7 @@ export function Tasks({ d, p, selected }: { d: Data; p?: Entry; selected: string
                     {i.state === '完了' ? <CheckCircle weight="fill" /> : <Circle />}
                   </Icon>
                 )}
+                {(i.projectIcon || i.projectColor) && <ProjectMark item={i} size={20} />}
                 <div>
                   <span className={i.state === '完了' ? 'line-through' : ''}>{i.name}</span>
                   {i.body && <small className="whitespace-pre-wrap">{i.body}</small>}
@@ -250,7 +251,9 @@ export function Results({ rows, d }: { rows: Entry[]; d: Data }) {
               <span>{i.name}</span>
             ) : (
               <a className="name" href={link(i)}>
-                {i.kind === 'project' && <ProjectMark item={i} size={18} />}
+                {(i.kind === 'project' || i.projectIcon || i.projectColor) && (
+                  <ProjectMark item={i} size={18} />
+                )}
                 {i.name}
                 <ArrowUpRight size={16} />
               </a>
