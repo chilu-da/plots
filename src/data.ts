@@ -181,12 +181,24 @@ export async function readFile(i: Entry) {
     )
     if (blob.size === i.bytes) return blob
   }
-  const res = await fetch('/api/blobs/' + i.hash, {
-    redirect: 'error',
-    headers: { 'X-Projects-Scope': scope() },
-  })
-  if (!res.ok) problem('ファイルを取得できません。')
-  const blob = await res.blob()
+  const parts: Blob[] = []
+  let pos = 0
+  do {
+    const res = await fetch('/api/blobs/' + i.hash + '?pos=' + pos, {
+      redirect: 'error',
+      headers: { 'X-Projects-Scope': scope() },
+    })
+    if (!res.ok) problem('ファイルを取得できません。')
+    const part = await res.blob()
+    parts.push(part)
+    const next = res.headers.get('X-Plot-Chunk-Next')
+    if (next === null) break
+    const n = Number(next)
+    if (n !== pos + part.size || n > i.bytes! || (n === pos && i.bytes !== 0))
+      problem('転送位置が一致しません。')
+    pos = n
+  } while (pos < i.bytes!)
+  const blob = new Blob(parts)
   if (blob.size !== i.bytes || (await digest(blob)) !== i.hash) problem('ファイルの内容が一致しません。')
   return blob
 }
@@ -203,13 +215,22 @@ async function upload(p: Pending) {
   const stored = await db.files.get(hash)
   if (!stored) return
   const send = (pos: number, body?: Blob) =>
-    api<{ next: number; done: boolean }>('blobs/' + hash + '?size=' + bytes + '&pos=' + pos, {
-      method: 'PUT',
-      body,
-    })
+    api<{ next: number; done: boolean; chunkSize?: number }>(
+      'blobs/' + hash + '?size=' + bytes + '&pos=' + pos,
+      {
+        method: 'PUT',
+        body,
+      },
+    )
   let status = await send(-1)
+  const chunkSize = status.chunkSize ?? CHUNK
   while (!status.done) {
-    const pos = status.next === bytes && bytes ? 0 : status.next
+    const pos =
+      status.next === bytes && bytes
+        ? chunkSize === CHUNK
+          ? 0
+          : Math.floor((bytes - 1) / chunkSize) * chunkSize
+        : status.next
     const index = Math.floor(pos / CHUNK) * CHUNK
     const chunk = await db.parts.get([hash, index])
     if (bytes && !chunk) problem('端末にファイル本体がありません。')
@@ -218,7 +239,7 @@ async function upload(p: Pending) {
       const extra = await db.parts.get([hash, index + CHUNK])
       if (extra) parts.push(extra.bytes)
     }
-    status = await send(pos, new Blob(parts).slice(pos - index, pos - index + CHUNK))
+    status = await send(pos, new Blob(parts).slice(pos - index, pos - index + chunkSize))
     if (!status.done && status.next <= pos) problem('転送が止まりました。再試行してください。')
     await db.pending.update(p.seq!, { progress: status.next })
   }

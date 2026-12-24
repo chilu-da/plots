@@ -261,7 +261,10 @@ export function IntegrationSettings({ only }: { only?: Provider }) {
                   ) : p.mode === 'gas' ? (
                     <>
                       <span>Apps Script · Plot専用フォルダ</span>
-                      <span>1ファイル512 KiBまで、5分ごとに同期</span>
+                      <span>
+                        1ファイル・同期用保存容量 各256 MiBまで、5分ごとに分割同期（Apps
+                        Scriptの更新が必要）
+                      </span>
                       {p.gasChecked ? (
                         <Button
                           variant="secondary"

@@ -64,7 +64,7 @@ test('private GAS: handshake, active owner only, upload, idempotent ack, guarded
     assert.notEqual((await resp.json()).storage, 'gas')
   }
   const hash = await checksum(encoder.encode('abc'))
-  assert.equal((await ui('blobs/' + hash + '?size=524289&pos=-1', 'PUT')).status, 413)
+  assert.equal((await ui('blobs/' + hash + '?size=268435457&pos=-1', 'PUT')).status, 413)
   assert.equal((await ui('blobs/' + hash + '?size=3&pos=0', 'PUT', 'abc')).status, 200)
   await commit(s, {
     op: uid(),
@@ -171,4 +171,109 @@ test('private GAS: handshake, active owner only, upload, idempotent ack, guarded
   assert.equal((await script('hello')).status, 403)
   assert.equal((await script('bytes', { entity, hash })).status, 403)
   assert.equal(await (await ui('blobs/' + hash)).text(), 'abc')
+})
+
+test('GAS large file: resume, duplicate chunk, integrity, legacy download and bidirectional transfer', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'plot-chunks-'))
+  const { db, raw } = database(root)
+  t.after(() => {
+    raw.close()
+    rmSync(root, { recursive: true, force: true })
+  })
+  const token = 'a'.repeat(43),
+    env = {
+      DB: db,
+      WORKSPACE: 'local',
+      SITE_ORIGIN: 'https://plot.test',
+      PLOT_GAS_KEY_HASH: await checksum(new TextEncoder().encode(token)),
+    }
+  const s: Context = {
+    db,
+    workspace: 'local',
+    actor: 'owner',
+    keys: env,
+    role: 'owner',
+    primaryOwner: true,
+  }
+  const app = api(async () => s),
+    folder = 'privatefolder0001',
+    entity = uid(),
+    driveId = 'privatefile000001'
+  const script = async (op: string, b: object = {}) =>
+    gasApi.request(
+      env.SITE_ORIGIN + '/' + op,
+      {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folder, ...b }),
+      },
+      env,
+    )
+  const ui = (url: string, method = 'GET', body?: Uint8Array<ArrayBuffer>) =>
+    app.request('http://localhost/api/' + url, {
+      method,
+      body,
+      headers: {
+        origin: 'http://localhost',
+        'x-projects': '1',
+        'content-type': 'application/octet-stream',
+      },
+    })
+  assert.equal((await script('hello')).status, 200)
+  const chunk = 524288,
+    size = chunk * 2 + 17,
+    data = new Uint8Array(size)
+  for (let i = 0; i < size; i++) data[i] = i % 251
+  const hash = await checksum(data),
+    path = (pos: number) => 'blobs/' + hash + '?size=' + size + '&pos=' + pos
+  const put = (pos: number) => ui(path(pos), 'PUT', pos < 0 ? undefined : data.slice(pos, pos + chunk))
+  assert.deepEqual(await (await put(-1)).json(), { next: 0, done: false, chunkSize: chunk })
+  assert.deepEqual(await (await put(0)).json(), { next: chunk, done: false })
+  assert.equal((await (await put(-1)).json()).next, chunk)
+  assert.equal((await (await put(0)).json()).next, chunk)
+  assert.equal((await ui('blobs/' + hash)).status, 404)
+  assert.equal((await (await put(chunk)).json()).next, 2 * chunk)
+  assert.deepEqual(await (await put(2 * chunk)).json(), { next: size, done: true })
+  assert.deepEqual(new Uint8Array(await (await ui('blobs/' + hash)).arrayBuffer()), data)
+  for (let pos = 0; pos < size; pos += chunk) {
+    const r = await ui('blobs/' + hash + '?pos=' + pos)
+    assert.equal(Number(r.headers.get('X-Plot-Chunk-Next')), Math.min(pos + chunk, size))
+    assert.deepEqual(new Uint8Array(await r.arrayBuffer()), data.slice(pos, pos + chunk))
+  }
+  await commit(s, {
+    op: uid(),
+    base: 0,
+    data: { id: entity, name: 'large.bin', kind: 'file', bytes: size, hash },
+  })
+  await markGasEntry(s, entity, hash)
+  assert.equal((await script('bytes', { entity, hash })).status, 409)
+  assert.equal((await (await script('bytes', { entity, hash, pos: chunk })).json()).next, 2 * chunk)
+  assert.equal((await script('ack', { entity, hash, driveId })).status, 200)
+  const changed = data.slice()
+  changed[0] = 255
+  const newHash = await checksum(changed),
+    job = { entity, hash, driveId, newHash, size }
+  assert.equal((await (await script('inbound-offset', job)).json()).next, 0)
+  for (let pos = 0; pos < size; pos += chunk) {
+    const r = await script('inbound-chunk', {
+      ...job,
+      pos,
+      payload: Buffer.from(changed.slice(pos, pos + chunk)).toString('base64'),
+    })
+    assert.equal(r.status, 200, await r.clone().text())
+    assert.equal((await r.json()).done, pos + chunk >= size)
+  }
+  assert.equal((await get(s, entity))?.hash, newHash)
+  assert.deepEqual(new Uint8Array(await (await ui('blobs/' + newHash)).arrayBuffer()), changed)
+  const badHash = 'f'.repeat(64),
+    badPath = (pos: number) => 'blobs/' + badHash + '?size=' + size + '&pos=' + pos
+  for (let pos = 0; pos < size; pos += chunk) {
+    const r = await ui(badPath(pos), 'PUT', data.slice(pos, pos + chunk))
+    assert.equal(r.status, pos + chunk >= size ? 422 : 200, await r.clone().text())
+  }
+  assert.equal((await (await ui(badPath(-1), 'PUT')).json()).next, 0)
+  assert.equal(
+    raw.prepare('SELECT count(*) AS n FROM gas_cache WHERE hash LIKE ?').get(badHash + '%')!.n,
+    0,
+  )
 })
