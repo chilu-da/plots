@@ -93,6 +93,7 @@ export function Login({ error }: { error: unknown }) {
   const [result, setResult] = useState<Result | undefined>(() =>
     location.hash === '#login-error' ? 'login-failed' : undefined,
   )
+  const navigation = useRef<{ mode?: LoginMode; result?: Result }[]>([])
   const [address, setAddress] = useState('')
   const [status, setStatus] = useState('')
   const [busy, setBusy] = useState(false)
@@ -123,9 +124,17 @@ export function Login({ error }: { error: unknown }) {
     heading.current?.focus()
   }, [mode, result])
   function navigate(next?: LoginMode) {
+    if (next && (mode || result)) navigation.current.push({ mode, result })
+    else navigation.current = []
     if (location.hash === '#login-error') history.replaceState(null, '', '#login')
     setMode(next)
     setResult(undefined)
+    setStatus('')
+  }
+  function back() {
+    const previous = navigation.current.pop()
+    setMode(previous?.mode)
+    setResult(previous?.result)
     setStatus('')
   }
   function failure(error: unknown) {
@@ -166,7 +175,16 @@ export function Login({ error }: { error: unknown }) {
                 : '確認メールを送りました。メールアドレスを確認してからログインしてください。'}
         </h1>
         <div className="login-methods">
-          <Button onClick={() => navigate(loginFailed ? undefined : 'login')}>ログイン</Button>
+          <Button
+            onClick={() => {
+              navigation.current = []
+              setResult(undefined)
+              setStatus('')
+              setMode(loginFailed ? undefined : 'login')
+            }}
+          >
+            ログイン
+          </Button>
           {!reset && !loginFailed && (
             <Button variant="ghost" onClick={() => navigate('resend')}>
               確認メールを再送
@@ -180,9 +198,11 @@ export function Login({ error }: { error: unknown }) {
     const config = options.firebase
     return (
       <main className="login login-frame" key={mode}>
-        <Icon label="戻る" onClick={() => navigate()} disabled={busy}>
-          <CaretLeft />
-        </Icon>
+        <div className="login-back">
+          <Icon label="戻る" onClick={back} disabled={busy}>
+            <CaretLeft />
+          </Icon>
+        </div>
         <h1 ref={heading} tabIndex={-1}>
           {labels[mode]}
         </h1>
@@ -260,7 +280,16 @@ export function Login({ error }: { error: unknown }) {
             </>
           )}
           {mode === 'register' && (
-            <Button type="button" variant="ghost" onClick={() => navigate('login')} disabled={busy}>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => {
+                navigation.current = []
+                navigate()
+                setMode('login')
+              }}
+              disabled={busy}
+            >
               ログイン
             </Button>
           )}
@@ -437,6 +466,7 @@ export function Account() {
           submit={async (f) => {
             const { name } = await post<{ name: string }>('account', { name: value(f, 'name') })
             setInfo((previous) => previous && { ...previous, name })
+            window.dispatchEvent(new Event('plot:profile-changed'))
           }}
         >
           <label>

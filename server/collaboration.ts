@@ -76,7 +76,7 @@ async function listMembers(a: Access) {
   return (
     await sql(
       a.s,
-      'SELECT m.id,m.name,m.role,p.version AS iconVersion FROM project_members m LEFT JOIN profile_icons p ON p.subject=m.subject WHERE m.workspace=? AND m.project=? ORDER BY m.name,m.id',
+      'SELECT m.id,COALESCE((SELECT n.name FROM profile_names n WHERE n.subject=m.subject ORDER BY (n.workspace=n.subject) DESC,n.workspace LIMIT 1),m.name) AS name,m.role,p.version AS iconVersion FROM project_members m LEFT JOIN profile_icons p ON p.subject=m.subject WHERE m.workspace=? AND m.project=? ORDER BY m.name,m.id',
       a.project.id,
     ).all<Member>()
   ).results
@@ -89,18 +89,19 @@ type MessageRow = {
   created: number
   details: string
   iconVersion?: string
+  mine?: number
 }
 const message = (r: MessageRow): ProjectMessage => {
-  const { details, ...rest } = r
-  return { ...rest, ...JSON.parse(details) }
+  const { details, mine, ...rest } = r
+  return { ...rest, ...JSON.parse(details), mine: !!mine }
 }
 async function findMessage(a: Access, id: string) {
-  const row = await sql(
-    a.s,
-    'SELECT m.cursor,m.id,m.name,m.body,m.created,m.details,p.version AS iconVersion FROM project_messages m LEFT JOIN profile_icons p ON p.subject=m.actor WHERE m.workspace=? AND m.project=? AND m.id=?',
-    a.project.id,
-    id,
-  ).first<MessageRow>()
+  const row = await a.s.db
+    .prepare(
+      'SELECT m.cursor,m.id,COALESCE((SELECT n.name FROM profile_names n WHERE n.subject=m.actor ORDER BY (n.workspace=n.subject) DESC,n.workspace LIMIT 1),m.name) AS name,m.body,m.created,m.details,p.version AS iconVersion,(m.actor=?) AS mine FROM project_messages m LEFT JOIN profile_icons p ON p.subject=m.actor WHERE m.workspace=? AND m.project=? AND m.id=?',
+    )
+    .bind(a.actor?.actor || '', a.s.workspace, a.project.id, id)
+    .first<MessageRow>()
   if (!row) unavailable()
   return message(row)
 }
@@ -264,6 +265,14 @@ export function collaboration<E extends object>(
       items: await entries(a),
       members: await listMembers(a),
       ownerIconVersion: (await profileIcon(a.s, ownerSubject(a)))?.version,
+      ownerName:
+        (
+          await sql(
+            a.s,
+            'SELECT name FROM profile_names WHERE workspace=? AND subject=?',
+            ownerSubject(a),
+          ).first<{ name: string }>()
+        )?.name || '所有者',
     })
   })
   app.get('/:mode/:id/icon/:version', async (c) => {
@@ -401,12 +410,12 @@ export function collaboration<E extends object>(
       .int()
       .nonnegative()
       .parse(c.req.query('after') || 0)
-    const { results } = await sql(
-      a.s,
-      'SELECT m.cursor,m.id,m.name,m.body,m.created,m.details,p.version AS iconVersion FROM project_messages m LEFT JOIN profile_icons p ON p.subject=m.actor WHERE m.workspace=? AND m.project=? AND m.cursor>? ORDER BY m.cursor LIMIT 100',
-      a.project.id,
-      after,
-    ).all<MessageRow>()
+    const { results } = await a.s.db
+      .prepare(
+        'SELECT m.cursor,m.id,COALESCE((SELECT n.name FROM profile_names n WHERE n.subject=m.actor ORDER BY (n.workspace=n.subject) DESC,n.workspace LIMIT 1),m.name) AS name,m.body,m.created,m.details,p.version AS iconVersion,(m.actor=?) AS mine FROM project_messages m LEFT JOIN profile_icons p ON p.subject=m.actor WHERE m.workspace=? AND m.project=? AND m.cursor>? ORDER BY m.cursor LIMIT 100',
+      )
+      .bind(a.actor?.actor || '', a.s.workspace, a.project.id, after)
+      .all<MessageRow>()
     return c.json(results.map(message))
   })
   app.post('/:mode/:id/messages', async (c) => {

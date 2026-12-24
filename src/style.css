@@ -1371,3 +1371,21 @@ main[data-area] .bar {
   align-items: center;
   gap: 12px;
 }
+
+.upload-progress {
+  display: block;
+  width: 100%;
+  height: 5px;
+  accent-color: var(--primary);
+  margin-block: 8px 2px;
+}
+
+.login-frame {
+  position: relative;
+  padding-block: 5rem 3rem;
+}
+.login-back {
+  position: absolute;
+  top: 1.25rem;
+  left: 1.5rem;
+}

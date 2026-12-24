@@ -1,3 +1,4 @@
+import { projectHref } from './shared-route'
 import { ProjectMark } from './project-appearance'
 import { useEffect, useRef, useState } from 'react'
 import {
@@ -8,7 +9,19 @@ import {
   Trash,
   CaretRight,
 } from '@phosphor-icons/react'
-import { api, addFile, editable, download, message, readFile, save, problem, type Data } from './data'
+import {
+  api,
+  addFile,
+  editable,
+  canUpload,
+  isShared,
+  download,
+  message,
+  readFile,
+  save,
+  problem,
+  type Data,
+} from './data'
 import { type Entry, maxBytes } from '../shared/model'
 import {
   date,
@@ -58,7 +71,7 @@ function Preview({ i, close }: { i: Entry; close: () => void }) {
   const [text, set] = useState<string>()
   const [versions, setVersions] = useState<Entry[]>([])
   const [error, show] = useState('')
-  const [more, next] = useState(i.version > 1)
+  const [more, next] = useState(!isShared() && i.version > 1)
   async function load() {
     try {
       const before = versions.at(-1)?.version ?? i.version
@@ -215,7 +228,7 @@ function Move({
       <label>
         移動先
         <select name="dest">
-          <option value="">受信箱</option>
+          {!isShared() && <option value="">受信箱</option>}
           {all
             .filter((i) => i.kind === 'project')
             .map((i) => (
@@ -295,7 +308,7 @@ export function Files({
   const crumbs: Entry[] = []
   for (let n = folder; n; n = n.parent ? d.map.get(n.parent) : undefined) crumbs.unshift(n)
   async function add(files: File[], original?: Entry) {
-    if (busy || !editable()) return
+    if (busy || !canUpload()) return
     const failed: string[] = []
     for (const file of files) {
       progress(file.name)
@@ -316,7 +329,7 @@ export function Files({
       className={'files split-view' + (drag ? ' drag' : '') + (preview ? ' has-detail' : '')}
       onDragOver={(e) => {
         e.preventDefault()
-        setDrag(true)
+        if (canUpload()) setDrag(true)
       }}
       onDragLeave={() => setDrag(false)}
       onDrop={(e) => {
@@ -340,16 +353,18 @@ export function Files({
               <Icon label="フォルダを作成" onClick={() => set('folder')}>
                 <FolderPlus />
               </Icon>
-              <Button
-                disabled={!!busy}
-                onClick={() => {
-                  setReplace(undefined)
-                  input.current?.click()
-                }}
-              >
-                <UploadSimple />
-                アップロード
-              </Button>
+              {canUpload() && (
+                <Button
+                  disabled={!!busy}
+                  onClick={() => {
+                    setReplace(undefined)
+                    input.current?.click()
+                  }}
+                >
+                  <UploadSimple />
+                  アップロード
+                </Button>
+              )}
               <input
                 ref={input}
                 aria-label="ファイルを選択"
@@ -366,7 +381,7 @@ export function Files({
         </div>
         {crumbs.length > 0 && !q && (
           <div className="tools mb-5">
-            <a href={p ? '#/p/' + p.id + '/files' : '#/files'}>ファイル</a>
+            <a href={p ? projectHref(p.id, '/files') : '#/files'}>ファイル</a>
             {crumbs.map((i) => (
               <span className="tools" key={i.id}>
                 <CaretRight />
@@ -375,7 +390,7 @@ export function Files({
             ))}
           </div>
         )}
-        {busy && <p role="status">読み込み中　{busy}</p>}
+        {busy && <progress className="upload-progress" aria-label={busy + 'のアップロード準備'} />}
         {errors.map((e, k) => (
           <p role="alert" key={k}>
             {e}
@@ -437,14 +452,16 @@ export function Files({
                   )}
                   <small>
                     {!p && context(i, d) + '　'}
-                    {i.kind === 'file' && size(i.bytes!)}{' '}
-                    {pending &&
-                      (pending.error
-                        ? '未送信'
-                        : pending.progress
-                          ? '転送済み ' + size(pending.progress)
-                          : '送信待ち')}
+                    {i.kind === 'file' && size(i.bytes!)} {pending?.error && '未送信'}
                   </small>
+                  {pending?.progress !== undefined && !pending.error && (
+                    <progress
+                      className="upload-progress"
+                      aria-label={i.name + 'のアップロード'}
+                      max={Math.max(1, i.bytes || 0)}
+                      value={pending.progress}
+                    />
+                  )}
                 </div>
                 <div className="tools gap-0">
                   {i.kind === 'file' && (
@@ -455,7 +472,7 @@ export function Files({
                       >
                         <DownloadSimple />
                       </Icon>
-                      {editable() && (
+                      {canUpload() && (
                         <Icon
                           label="新しい版をアップロード"
                           onClick={() => {

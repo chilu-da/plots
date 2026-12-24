@@ -61,13 +61,24 @@ test('フォルダ、複数選択、移動、分割転送、ダウンロード�
   await p.getByLabel('フォルダ名').fill('画像')
   await button(p, '作成').click()
   const bytes = Buffer.alloc(2 * 1024 * 1024 + 30, 37)
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await p.route('**/api/blobs/**', async (route) => {
+    if (route.request().method() === 'PUT') await gate
+    await route.continue()
+  })
   await p.locator('input[type=file]').setInputFiles([
     { name: '記録.txt', mimeType: 'text/plain', buffer: Buffer.from('テスト本文') },
     { name: '大容量.bin', mimeType: 'application/octet-stream', buffer: bytes },
   ])
+  await expect(p.getByRole('progressbar', { name: '記録.txtのアップロード' })).toBeVisible()
+  release()
   await p.getByLabel('記録.txtを選択').check()
   await p.getByLabel('大容量.binを選択').check()
   await synced(p)
+  await p.unroute('**/api/blobs/**')
   await button(p, '移動').click()
   await p.getByLabel('移動先').selectOption({ label: id + ' / 画像' })
   await p.getByRole('dialog').getByRole('button', { name: '移動' }).click()

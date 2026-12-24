@@ -138,35 +138,6 @@
   color: var(--muted-foreground);
   min-width: 28px;
 }
-.shared-workspace {
-  max-width: 1050px;
-  margin: auto;
-  padding: 20px;
-  display: grid;
-  gap: 16px;
-}
-.shared-workspace h1 {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 1.2rem;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.shared-tabs {
-  display: flex;
-  overflow-x: auto;
-  gap: 4px;
-}
-.shared-tabs button {
-  padding: 10px;
-  white-space: nowrap;
-  border-bottom: 2px solid transparent;
-}
-.shared-tabs button[aria-current='page'] {
-  border-color: var(--primary);
-  font-weight: 600;
-}
 .collab-board {
   position: relative;
   overflow: auto;
@@ -183,9 +154,6 @@
 @media (max-width: 600px) {
   .collab-block {
     padding: 12px;
-  }
-  .shared-workspace {
-    padding: 14px;
   }
   .collab-row {
     flex-wrap: wrap;
@@ -442,4 +410,93 @@
 }
 .collab-suggestions [role='option'] > .profile-avatar {
   flex: none;
+}
+
+/* Shared chat: bubbles follow Plot's own surface and accent colors. */
+.collab-messages {
+  gap: 12px;
+}
+.collab-message {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  position: relative;
+  padding: 0;
+  gap: 5px;
+}
+.collab-message[data-mine='true'] {
+  align-items: flex-end;
+}
+.collab-message-header {
+  gap: 6px;
+  font-size: 0.82rem;
+}
+.collab-message-header small {
+  font-size: 0.72rem;
+}
+.collab-message[data-mine='true'] .collab-message-header {
+  flex-direction: row-reverse;
+}
+.collab-bubble {
+  max-width: min(82%, 38rem);
+  min-width: 0;
+  padding: 10px 14px;
+  border-radius: 4px 16px 16px 16px;
+  background: var(--muted);
+  overflow-wrap: anywhere;
+  -webkit-touch-callout: none;
+}
+.collab-message[data-mine='true'] .collab-bubble {
+  border-radius: 16px 4px 16px 16px;
+  background: color-mix(in srgb, var(--primary) 13%, var(--background));
+}
+.collab-bubble .collab-body {
+  margin: 0;
+}
+.collab-bubble img {
+  border-radius: 8px;
+}
+.collab-message-menu {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 25;
+  min-width: 10rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 4px;
+  background: var(--background);
+  box-shadow: 0 8px 20px #0002;
+}
+.collab-message[data-mine='true'] .collab-message-menu {
+  left: auto;
+  right: 0;
+}
+.collab-message-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  width: 100%;
+  text-align: left;
+  border-radius: 8px;
+}
+.collab-message-menu button:hover,
+.collab-message-menu button:focus-visible {
+  background: var(--muted);
+}
+.collab-selection {
+  position: fixed;
+  z-index: 80;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(92vw, 28rem);
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  border-radius: 14px;
+  box-shadow: 0 10px 40px #0004;
 }

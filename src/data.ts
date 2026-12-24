@@ -22,7 +22,11 @@ export class Problem extends Error {
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch('/api/' + path, {
     ...init,
-    headers: { 'X-Projects': '1', ...(session ? { 'X-Projects-Scope': scope() } : {}), ...init.headers },
+    headers: {
+      'X-Projects': '1',
+      ...(session && !sharedData ? { 'X-Projects-Scope': scope() } : {}),
+      ...init.headers,
+    },
     redirect: 'error',
   })
   if (!res.ok) {
@@ -71,8 +75,29 @@ class Cache extends Dexie {
 }
 export let db: Cache
 export let session: Session
+let sharedData: { access: string; refresh: () => Promise<void> } | undefined
+export const isShared = () => !!sharedData
+export const canUpload = () => editable() && !isShared()
 export const editable = () => session.role !== 'viewer'
-export const isOwner = () => session.role === 'owner'
+export const isOwner = () => session.role === 'owner' && !isShared()
+export function setSharedData(
+  access: string,
+  role: Session['role'],
+  signedIn: boolean,
+  project: string,
+  refresh: () => Promise<void>,
+) {
+  sharedData = { access, refresh }
+  session = {
+    generation: 'shared',
+    workspace: project,
+    user: '',
+    role: signedIn ? role : 'viewer',
+    storage: 'none',
+    connections: [],
+    actions: false,
+  }
+}
 export async function start() {
   session = await api<Session>('session')
   db = new Cache('projects:' + scope())
@@ -127,6 +152,26 @@ export async function save(...drafts: Draft[]) {
 }
 export async function store(drafts: Draft[], files: { hash: string; blob: Blob }[] = []) {
   if (!editable()) problem('閲覧権限では変更できません。')
+  if (sharedData) {
+    if (files.length) problem('共有先ではファイル本体をアップロードできません。')
+    const { access, refresh } = sharedData
+    const results: Entry[] = []
+    try {
+      for (const draft of drafts) {
+        const { version = 0, modified, ...input } = draft
+        const data = schema.parse(input)
+        const result = await post<Change>('collab/' + access + '/edit', {
+          op: uid(),
+          base: version,
+          data,
+        })
+        results.push(result.item)
+      }
+      return results
+    } finally {
+      await refresh()
+    }
+  }
   // Store bounded ArrayBuffers. WebKit may reject Blob and File in IndexedDB.
   for (const { hash, blob } of files) {
     if (await db.files.get(hash)) continue
@@ -147,6 +192,7 @@ export async function store(drafts: Draft[], files: { hash: string; blob: Blob }
       if (current !== version)
         problem('この項目は変更されています。入力内容を控え、開き直してください。')
       const p: Pending = { data, time: Date.now(), base: version, op: uid() }
+      if (data.hash && files.some((f) => f.hash === data.hash)) p.progress = 0
       await db.pending.add(p)
       result.push(project(p))
     }
@@ -172,6 +218,16 @@ export async function addFile(file: File, project?: string, parent?: string, rep
   return (await store([data], [{ hash, blob: file }]))[0]
 }
 export async function readFile(i: Entry) {
+  if (sharedData) {
+    const res = await fetch('/api/collab/' + sharedData.access + '/file/' + i.id, {
+      cache: 'no-store',
+      redirect: 'error',
+    })
+    if (!res.ok) problem('ファイルを取得できません。')
+    const raw = await res.blob()
+    if (raw.size !== i.bytes || (await digest(raw)) !== i.hash) problem('ファイルの内容が一致しません。')
+    return new Blob([raw], { type: i.mime || 'application/octet-stream' })
+  }
   const cached = await db.files.get(i.hash!)
   if (cached) {
     const chunks = await db.parts.where('hash').equals(i.hash!).sortBy('index')
@@ -222,7 +278,9 @@ async function upload(p: Pending) {
         body,
       },
     )
+  await db.pending.update(p.seq!, { progress: 0 })
   let status = await send(-1)
+  await db.pending.update(p.seq!, { progress: status.next })
   const chunkSize = status.chunkSize ?? CHUNK
   while (!status.done) {
     const pos =

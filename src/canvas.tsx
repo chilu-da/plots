@@ -1,3 +1,4 @@
+import { projectHref } from './shared-route'
 import { useRef, useState, useEffect, type PointerEvent } from 'react'
 import {
   ArrowCounterClockwise,
@@ -341,7 +342,7 @@ export function Canvas({
           items={boardId ? [d.map.get(boardId)!] : items}
           close={() => setRemoveBoard(false)}
           after={() => {
-            location.hash = '#/p/' + p.id + '/notes'
+            location.hash = projectHref(p.id, '/notes')
           }}
         />
       )}

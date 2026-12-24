@@ -1,3 +1,4 @@
+import { sharedRoute } from './shared-route'
 import { useEffect, useRef, useState } from 'react'
 import { Popover } from 'radix-ui'
 import { MagnifyingGlass, ArrowUpRight } from '@phosphor-icons/react'
@@ -76,7 +77,11 @@ export function HeaderSearch({ d }: { d: Data }) {
                 <p role="status">条件に合う項目はありません</p>
               )}
               {results.length > 0 && (
-                <a className="all-results" href={'#' + destination} onClick={() => setOpen(false)}>
+                <a
+                  className="all-results"
+                  href={(sharedRoute()?.[0] || '#') + destination}
+                  onClick={() => setOpen(false)}
+                >
                   検索結果をすべて表示
                 </a>
               )}

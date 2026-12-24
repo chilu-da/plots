@@ -19,7 +19,7 @@ import { TextStyleKit } from '@tiptap/extension-text-style'
 import { Markdown } from '@tiptap/markdown'
 import Placeholder from '@tiptap/extension-placeholder'
 import { noteFormats, type Entry } from '../shared/model'
-import { editable, message, save, session, type Data } from './data'
+import { editable, isShared, message, save, session, type Data } from './data'
 import { Button, Icon } from './ui'
 type Format = keyof typeof noteFormats
 
@@ -28,6 +28,7 @@ function draftKey(id: string) {
   return 'plot-note:' + JSON.stringify([session.generation, session.workspace, session.user, id])
 }
 function readDraft(i: Entry) {
+  if (isShared()) return i.noteContent || ''
   try {
     const d = JSON.parse(sessionStorage.getItem(draftKey(i.id)) || 'null')
     if (d?.version === i.version && typeof d.content === 'string') return d.content as string
@@ -65,8 +66,8 @@ export function NoteEditor({ i, d }: { i: Entry; d: Data }) {
         const [updated] = await save({ ...saved.current, noteContent: body })
         saved.current = updated
         try {
-          if (latest.current === body) sessionStorage.removeItem(draftKey(i.id))
-          else
+          if (!isShared() && latest.current === body) sessionStorage.removeItem(draftKey(i.id))
+          else if (!isShared())
             sessionStorage.setItem(
               draftKey(i.id),
               JSON.stringify({ version: updated.version, content: latest.current }),
@@ -119,10 +120,11 @@ export function NoteEditor({ i, d }: { i: Entry; d: Data }) {
     changed(body !== (saved.current.noteContent || ''))
     show('')
     try {
-      sessionStorage.setItem(
-        draftKey(i.id),
-        JSON.stringify({ version: saved.current.version, content: body }),
-      )
+      if (!isShared())
+        sessionStorage.setItem(
+          draftKey(i.id),
+          JSON.stringify({ version: saved.current.version, content: body }),
+        )
     } catch {}
   }
   return (

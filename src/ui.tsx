@@ -1,3 +1,4 @@
+import { projectHref, sharedRoute } from './shared-route'
 import { useEffect, useState, useRef, type ReactNode, type ComponentProps } from 'react'
 import {
   CaretLeft,
@@ -15,15 +16,19 @@ import { Dialog, DialogContent, DialogTitle } from './components/ui/dialog'
 import { Input } from './components/ui/input'
 import { Textarea } from './components/ui/textarea'
 import { kinds, uid, visible, type Entry, type Item } from '../shared/model'
-import { editable, isOwner, message, save, type Draft, type Data } from './data'
+import { editable, isOwner, isShared, message, save, type Draft, type Data } from './data'
 export { Button, Input, Textarea }
 export const go = (path: string) => {
-  history.pushState(null, '', '#' + path)
+  history.pushState(
+    null,
+    '',
+    sharedRoute() && path.startsWith('/search') ? sharedRoute()![0] + path : '#' + path,
+  )
   window.dispatchEvent(new Event('projects:navigate'))
 }
 export const link = (i: Item) => {
-  if (i.kind === 'project') return '#/p/' + i.id
-  const base = i.project ? '#/p/' + i.project + '/' : '#/'
+  if (i.kind === 'project') return projectHref(i.id)
+  const base = i.project ? projectHref(i.project, '/') : '#/'
   if (i.kind === 'folder') return base + 'files/' + i.id
   if (i.kind === 'note')
     return base + 'notes/' + (i.noteFormat ? i.id : (i.board || 'legacy') + '?select=' + i.id)
@@ -317,7 +322,7 @@ export function Editor({
             <label>
               プロジェクト
               <select name="project" defaultValue={item.project || ''}>
-                <option value="">受信箱</option>
+                {!isShared() && <option value="">受信箱</option>}
                 {available(d)
                   .filter((i) => i.kind === 'project')
                   .map((i) => (
@@ -440,9 +445,11 @@ export function Actions({
       <Icon label={i.name + 'を編集'} onClick={() => set('edit')}>
         <PencilSimple />
       </Icon>
-      <Icon label={i.name + 'をゴミ箱に移す'} onClick={() => set('remove')}>
-        <Trash />
-      </Icon>
+      {(!isShared() || i.kind !== 'project') && (
+        <Icon label={i.name + 'をゴミ箱に移す'} onClick={() => set('remove')}>
+          <Trash />
+        </Icon>
+      )}
       {mode === 'edit' && <Editor item={i} d={d} close={() => set('')} />}
       {mode === 'remove' && <Remove items={[i]} after={after} close={() => set('')} />}
     </div>

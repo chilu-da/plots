@@ -1,3 +1,4 @@
+import { projectHref } from './shared-route'
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowClockwise,
@@ -107,7 +108,7 @@ function ReadDetails({
 }
 export function Connections({ d, p }: { d: Data; p: Entry }) {
   const connections = available(d).filter((i) => i.project === p.id && i.kind === 'connection')
-  const base = '#/p/' + p.id + '/connections'
+  const base = projectHref(p.id, '/connections')
   const q = new URLSearchParams(location.hash.split('?')[1])
   const current = connections.find((i) => i.id === q.get('select')) || connections[0]
   const id = current?.id

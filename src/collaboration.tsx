@@ -1,7 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type PointerEvent } from 'react'
 import { flushSync } from 'react-dom'
 import {
-  Users,
   LinkSimple,
   Paperclip,
   PencilSimple,
@@ -16,7 +15,7 @@ import {
   GearSix,
   PaperPlaneTilt,
 } from '@phosphor-icons/react'
-import { Button, Empty, Form, Icon, Input, Textarea, size, value } from './ui'
+import { Button, Empty, Icon, Input, Textarea, size } from './ui'
 import {
   mentionQuery,
   rebaseReferences,
@@ -26,8 +25,8 @@ import {
   type DraftReference,
   type MentionQuery,
 } from './chat-mentions'
-import { ProjectAppearance, ProjectMark } from './project-appearance'
-import { uid, kinds, type Entry, type Item } from '../shared/model'
+import { ProjectMark } from './project-appearance'
+import { kinds, type Entry } from '../shared/model'
 import {
   noteLines,
   type Member,
@@ -39,7 +38,7 @@ import { download, Problem } from './data'
 import './collaboration.css'
 import { ProfileAvatar } from './profile-avatar'
 
-type State = {
+export type State = {
   project: Entry
   role: 'owner' | 'editor' | 'viewer'
   signedIn: boolean
@@ -47,6 +46,7 @@ type State = {
   items: Entry[]
   members: Member[]
   ownerIconVersion?: string
+  ownerName?: string
 }
 const endpoint = (access: string, path: string) => '/api/collab/' + access + '/' + path
 const avatar = (access: string, version?: string) =>
@@ -67,9 +67,9 @@ const json = (method: string, data: unknown): RequestInit => ({
   body: JSON.stringify(data),
 })
 const errorText = (e: unknown) => (e instanceof Error ? e.message : '操作に失敗しました。')
-const roleName = (r: string) => (r === 'owner' ? '所有者' : r === 'editor' ? '編集可能' : '閲覧のみ')
+const roleName = (r: string) => (r === 'owner' ? '所有者' : r === 'editor' ? '編集' : '閲覧専用')
 const imageMime = (mime?: string) => /^image\/(png|jpeg|gif|webp)$/.test(mime || '')
-function useStateInfo(access: string) {
+export function useStateInfo(access: string) {
   const [state, set] = useState<State>(),
     [error, fail] = useState('')
   const load = async () => {
@@ -88,7 +88,7 @@ function useStateInfo(access: string) {
   }, [access])
   return { state, error, load }
 }
-function login() {
+export function login() {
   sessionStorage.setItem('plot-share-return', location.hash)
   location.hash = '#login'
 }
@@ -197,8 +197,8 @@ export function Members({
                 value={role}
                 onChange={(e) => choose(e.target.value as Member['role'])}
               >
-                <option value="viewer">閲覧のみ（ログイン不要）</option>
-                <option value="editor">編集可能（編集はログイン必須）</option>
+                <option value="viewer">閲覧専用（ログイン不要）</option>
+                <option value="editor">編集（ログイン必須）</option>
               </select>
             </label>
             <label className="collab-inline">
@@ -259,7 +259,7 @@ export function Members({
         <div className="collab-row">
           <span className="collab-person">
             <ProfileAvatar src={avatar(access, state.ownerIconVersion)} />
-            プロジェクト所有者
+            {state.ownerName || '所有者'}
           </span>
         </div>
         {state.members.map((m) => (
@@ -280,8 +280,8 @@ export function Members({
                     })
                   }
                 >
-                  <option value="viewer">閲覧のみ</option>
-                  <option value="editor">編集可能</option>
+                  <option value="viewer">閲覧専用</option>
+                  <option value="editor">編集</option>
                 </select>
                 <Button
                   variant="ghost"
@@ -297,9 +297,9 @@ export function Members({
                   <Trash />
                 </Button>
               </>
-            ) : (
+            ) : m.role !== 'editor' ? (
               <small>{roleName(m.role)}</small>
-            )}
+            ) : null}
           </div>
         ))}
       </div>
@@ -463,13 +463,40 @@ export function Chat({ access, state }: { access: string; state: State }) {
     [file, attach] = useState<File>(),
     [error, fail] = useState(''),
     [busy, lock] = useState(false),
-    [loaded, setLoaded] = useState(false)
-  const cursor = useRef(0),
+    [loaded, setLoaded] = useState(false),
+    [uploadProgress, setUploadProgress] = useState<number>(),
+    [menu, setMenu] = useState<string>(),
+    [selection, setSelection] = useState<ProjectMessage>()
+  const hold = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
+    pointerStart = useRef({ x: 0, y: 0 }),
+    cursor = useRef(0),
     fileInput = useRef<HTMLInputElement>(null),
     editor = useRef<HTMLTextAreaElement>(null),
     composing = useRef(false),
     sending = useRef(false),
     candidatesId = useId()
+  const cancelHold = () => {
+    clearTimeout(hold.current)
+    hold.current = undefined
+  }
+  useEffect(() => {
+    const close = (e: globalThis.PointerEvent) => {
+      if (!(e.target as HTMLElement)?.closest('.collab-bubble,.collab-message-menu')) setMenu(undefined)
+    }
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMenu(undefined)
+        setSelection(undefined)
+      }
+    }
+    document.addEventListener('pointerdown', close)
+    document.addEventListener('keydown', key)
+    return () => {
+      cancelHold()
+      document.removeEventListener('pointerdown', close)
+      document.removeEventListener('keydown', key)
+    }
+  }, [])
   const pull = async () => {
     try {
       let batch: ProjectMessage[]
@@ -494,7 +521,7 @@ export function Chat({ access, state }: { access: string; state: State }) {
     return () => clearInterval(timer)
   }, [access])
   const people = [
-    { id: state.project.id, name: '所有者', iconVersion: state.ownerIconVersion },
+    { id: state.project.id, name: state.ownerName || '所有者', iconVersion: state.ownerIconVersion },
     ...state.members,
   ]
   const target = refs.find((r) => r.kind === 'item')
@@ -635,7 +662,29 @@ export function Chat({ access, state }: { access: string; state: State }) {
       const form = new FormData()
       form.set('comment', JSON.stringify(comment))
       if (file) form.set('file', file)
-      await request(access, 'messages', { method: 'POST', body: form })
+      if (file) {
+        setUploadProgress(0)
+        await new Promise<void>((resolve, reject) => {
+          const xhr = new XMLHttpRequest()
+          xhr.open('POST', endpoint(access, 'messages'))
+          xhr.setRequestHeader('X-Projects', '1')
+          xhr.upload.onprogress = (e) => {
+            if (e.lengthComputable && e.total) setUploadProgress(e.loaded / e.total)
+          }
+          xhr.onload = () => {
+            if (xhr.status >= 200 && xhr.status < 300) resolve()
+            else {
+              let error = '添付ファイルを送信できません。'
+              try {
+                error = JSON.parse(xhr.responseText).error || error
+              } catch {}
+              reject(new Problem(error))
+            }
+          }
+          xhr.onerror = xhr.onabort = () => reject(new Problem('添付ファイルを送信できません。'))
+          xhr.send(form)
+        })
+      } else await request(access, 'messages', { method: 'POST', body: form })
       write('')
       setRefs([])
       setQuery(undefined)
@@ -649,6 +698,7 @@ export function Chat({ access, state }: { access: string; state: State }) {
       fail(errorText(e))
     } finally {
       sending.current = false
+      setUploadProgress(undefined)
       lock(false)
     }
   }
@@ -669,56 +719,179 @@ export function Chat({ access, state }: { access: string; state: State }) {
           const showTarget =
             m.target && (!referred || !m.body.includes('@' + referred.name) || m.from || oldVersion)
           return (
-            <article className="collab-message" key={m.id}>
+            <article className="collab-message" key={m.id} data-mine={!!m.mine}>
               <div className="collab-message-header">
                 <ProfileAvatar src={avatar(access, m.iconVersion)} />
                 <strong>{m.name}</strong>
-                <small>{new Date(m.created).toLocaleString('ja-JP')}</small>
-                {writable && (
-                  <div className="collab-message-actions">
-                    <Icon
-                      label="返信"
+                <small>
+                  {new Date(m.created).toLocaleTimeString('ja-JP', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </small>
+              </div>
+              <div
+                className="collab-bubble"
+                tabIndex={0}
+                aria-label={m.name + 'のメッセージ'}
+                onContextMenu={(e) => {
+                  e.preventDefault()
+                  cancelHold()
+                  setMenu(m.id)
+                }}
+                onPointerDown={(e) => {
+                  if (e.button !== 0 || (e.target as HTMLElement).closest('button,a')) return
+                  pointerStart.current = { x: e.clientX, y: e.clientY }
+                  cancelHold()
+                  hold.current = setTimeout(() => {
+                    setMenu(m.id)
+                    hold.current = undefined
+                  }, 500)
+                }}
+                onPointerMove={(e) => {
+                  if (
+                    Math.hypot(e.clientX - pointerStart.current.x, e.clientY - pointerStart.current.y) >
+                    10
+                  )
+                    cancelHold()
+                }}
+                onPointerUp={cancelHold}
+                onPointerCancel={cancelHold}
+                onPointerLeave={cancelHold}
+                onKeyDown={(e) => {
+                  if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+                    e.preventDefault()
+                    setMenu(m.id)
+                  }
+                }}
+              >
+                {r && (
+                  <blockquote>
+                    {r.name}：{r.body}
+                  </blockquote>
+                )}
+                {showTarget && (
+                  <small className="collab-target">
+                    {referred?.name || '削除済み項目'}
+                    {m.from ? ' · ' + m.from + '〜' + m.to + '行' : ''}
+                    {oldVersion ? '（旧版へのコメント）' : ''}
+                  </small>
+                )}
+                {!!missingNames.length && (
+                  <div className="collab-mentions">
+                    {missingNames.map((name, i) => (
+                      <span key={i}>@{name}</span>
+                    ))}
+                  </div>
+                )}
+                {!!m.body && <div className="collab-body">{m.body}</div>}
+                {m.attachment && <AttachmentView access={access} m={m} />}
+                {q?.attachment && <AttachmentView access={access} m={q} annotation={m.annotation} />}
+              </div>
+              {menu === m.id && (
+                <div className="collab-message-menu" role="menu" aria-label="メッセージ操作">
+                  {writable && (
+                    <button
+                      type="button"
+                      role="menuitem"
                       onClick={() => {
                         setReply(m.id)
+                        setMenu(undefined)
                         editor.current?.focus()
                       }}
                     >
                       <ArrowBendUpLeft />
-                    </Icon>
-                    {imageMime(m.attachment?.mime) && (
-                      <Icon label="画像を引用・マークアップ" onClick={() => quoteImage(m)}>
-                        <PencilSimple />
-                      </Icon>
-                    )}
-                  </div>
-                )}
-              </div>
-              {r && (
-                <blockquote>
-                  {r.name}：{r.body}
-                </blockquote>
-              )}
-              {showTarget && (
-                <small className="collab-target">
-                  {referred?.name || '削除済み項目'}
-                  {m.from ? ' · ' + m.from + '〜' + m.to + '行' : ''}
-                  {oldVersion ? '（旧版へのコメント）' : ''}
-                </small>
-              )}
-              {!!missingNames.length && (
-                <div className="collab-mentions">
-                  {missingNames.map((name, i) => (
-                    <span key={i}>@{name}</span>
-                  ))}
+                      返信
+                    </button>
+                  )}
+                  {!!m.body && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setSelection(m)
+                        setMenu(undefined)
+                      }}
+                    >
+                      <ListNumbers />
+                      部分選択
+                    </button>
+                  )}
+                  {!!m.body && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(m.body)
+                          setMenu(undefined)
+                        } catch {
+                          setSelection(m)
+                          setMenu(undefined)
+                        }
+                      }}
+                    >
+                      <Copy />
+                      コピー
+                    </button>
+                  )}
+                  {writable && imageMime(m.attachment?.mime) && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        quoteImage(m)
+                        setMenu(undefined)
+                      }}
+                    >
+                      <PencilSimple />
+                      画像を引用
+                    </button>
+                  )}
+                  <button type="button" role="menuitem" onClick={() => setMenu(undefined)}>
+                    <X />
+                    閉じる
+                  </button>
                 </div>
               )}
-              <div className="collab-body">{m.body}</div>
-              {m.attachment && <AttachmentView access={access} m={m} />}
-              {q?.attachment && <AttachmentView access={access} m={q} annotation={m.annotation} />}
             </article>
           )
         })}
       </div>
+      {selection && (
+        <div className="collab-selection" role="dialog" aria-label="部分選択">
+          <div className="collab-inline">
+            <strong>部分選択</strong>
+            <span className="collab-spacer" />
+            <Icon label="閉じる" onClick={() => setSelection(undefined)}>
+              <X />
+            </Icon>
+          </div>
+          <Textarea
+            readOnly
+            rows={5}
+            defaultValue={selection.body}
+            aria-label="コピーする範囲"
+            autoFocus
+          />
+          <Button
+            onClick={async () => {
+              const el = document.querySelector<HTMLTextAreaElement>('.collab-selection textarea')
+              if (el && el.selectionStart !== el.selectionEnd) {
+                try {
+                  await navigator.clipboard.writeText(el.value.slice(el.selectionStart, el.selectionEnd))
+                  setSelection(undefined)
+                } catch {
+                  el.focus()
+                }
+              }
+            }}
+          >
+            <Copy />
+            コピー
+          </Button>
+        </div>
+      )}
       {writable ? (
         <form className="collab-composer" onSubmit={submit}>
           {reply && (
@@ -854,6 +1027,14 @@ export function Chat({ access, state }: { access: string; state: State }) {
               rows={2}
               disabled={busy}
             />
+            {busy && file && (
+              <progress
+                className="upload-progress"
+                aria-label="添付ファイルのアップロード"
+                max={1}
+                value={uploadProgress ?? 0}
+              />
+            )}
             <div className="collab-composer-tools">
               <input
                 ref={fileInput}
@@ -1012,276 +1193,15 @@ export function JoinedProjects() {
       {items.map((i) => (
         <a className="collab-row" key={i.id} href={'/#/shared/' + i.id}>
           <span>{i.name}</span>
-          <small>{roleName(i.role)}</small>
+          {i.role === 'viewer' && <small>閲覧専用</small>}
         </a>
       ))}
     </section>
   )
 }
-export function SharedProject({ access }: { access: string }) {
-  const { state, error, load } = useStateInfo(access)
-  const [tab, setTab] = useState('overview'),
-    [selected, select] = useState(''),
-    [editing, edit] = useState<Item & Partial<Pick<Entry, 'version' | 'modified'>>>(),
-    [actionError, fail] = useState('')
-  if (!state)
-    return (
-      <main className="shared-workspace">
-        <Empty>
-          {error || '読み込み中'} <a href="/">ホーム</a>
-        </Empty>
-      </main>
-    )
-  const writable = state.signedIn && state.role !== 'viewer'
-  const current = state.items.find((i) => i.id === selected)
-  async function saveItem(i: Item & Partial<Pick<Entry, 'version' | 'modified'>>) {
-    const { version = 0, modified, ...data } = i
-    await request(access, 'edit', json('POST', { base: version, op: uid(), data }))
-    await load()
-  }
-  return (
-    <main className="shared-workspace">
-      <header className="collab-row">
-        <h1>
-          <ProjectMark item={state.project} /> {state.project.name}
-        </h1>
-        <div className="collab-inline">
-          <small>{roleName(state.role)}</small>
-          {!state.signedIn ? <Button onClick={login}>ログイン</Button> : <a href="/">ホーム</a>}
-        </div>
-      </header>
-      {state.invite && state.role !== 'owner' && (
-        <Button
-          variant="outline"
-          onClick={async () => {
-            if (!state.signedIn) {
-              login()
-              return
-            }
-            try {
-              const m = await request<{ id: string }>(access, 'join', json('POST', {}))
-              location.hash = '/shared/' + m.id
-              location.reload()
-            } catch (e) {
-              fail(errorText(e))
-            }
-          }}
-        >
-          <Users />
-          メンバーに参加
-        </Button>
-      )}
-      <nav className="topnav shared-tabs" aria-label="プロジェクト内">
-        {Object.entries({
-          overview: '概要',
-          files: 'ファイル',
-          tasks: 'タスク',
-          notes: 'メモ',
-          chat: 'チャット',
-          members: 'メンバー',
-        }).map(([k, v]) => (
-          <button
-            key={k}
-            aria-current={tab === k ? 'page' : undefined}
-            onClick={() => {
-              setTab(k)
-              select('')
-            }}
-          >
-            {v}
-          </button>
-        ))}
-      </nav>
-      {tab === 'chat' ? (
-        <Chat access={access} state={state} />
-      ) : tab === 'members' ? (
-        <Members access={access} state={state} refresh={load} />
-      ) : tab === 'overview' ? (
-        <section className="collab-pane">
-          <h2>概要</h2>
-          <p className="collab-body">{state.project.body || '概要はありません'}</p>
-          {writable && <Button onClick={() => edit(state.project)}>編集</Button>}
-        </section>
-      ) : (
-        <section className="collab-pane">
-          <h2>{tab === 'files' ? 'ファイル' : tab === 'tasks' ? 'タスク' : 'メモ'}</h2>
-          {writable && (
-            <div className="collab-inline">
-              {tab === 'files' ? (
-                <Button
-                  onClick={() =>
-                    edit({
-                      id: uid(),
-                      kind: 'folder',
-                      name: '',
-                      project: state.project.id,
-                      parent: current?.kind === 'folder' ? current.id : undefined,
-                    })
-                  }
-                >
-                  フォルダ作成
-                </Button>
-              ) : (
-                <Button
-                  onClick={() =>
-                    edit({
-                      id: uid(),
-                      kind: tab === 'tasks' ? 'task' : 'note',
-                      name: '',
-                      project: state.project.id,
-                      ...(tab === 'notes'
-                        ? { noteFormat: 'plain' as const, noteContent: '' }
-                        : { state: '未着手' as const }),
-                    })
-                  }
-                >
-                  新規作成
-                </Button>
-              )}
-            </div>
-          )}
-          {state.items
-            .filter((i) =>
-              tab === 'files'
-                ? ['file', 'folder'].includes(i.kind)
-                : tab === 'tasks'
-                  ? i.kind === 'task'
-                  : i.kind === 'note' && !!i.noteFormat,
-            )
-            .map((i) => (
-              <div className="collab-row" key={i.id}>
-                <button className="collab-inline text-left" onClick={() => select(i.id)}>
-                  <ProjectMark item={i} />
-                  {i.name}
-                </button>
-                {writable && (
-                  <Button variant="ghost" aria-label={i.name + 'を編集'} onClick={() => edit(i)}>
-                    <PencilSimple />
-                  </Button>
-                )}
-              </div>
-            ))}
-          {current && (
-            <div className="collab-block">
-              <h3>{current.name}</h3>
-              {current.kind === 'file' ? (
-                <Button
-                  onClick={async () => {
-                    try {
-                      const r = await fetch(endpoint(access, 'file/' + current.id))
-                      if (!r.ok) throw Error('ファイルを取得できません。')
-                      download(await r.blob(), current.name)
-                    } catch (e) {
-                      fail(errorText(e))
-                    }
-                  }}
-                >
-                  <DownloadSimple />
-                  ダウンロード
-                </Button>
-              ) : current.kind === 'note' && current.noteFormat === 'board' ? (
-                <div className="collab-board">
-                  {state.items
-                    .filter((i) => i.board === current.id)
-                    .map((i) => (
-                      <div key={i.id} style={{ left: i.x, top: i.y, width: i.w, height: i.h }}>
-                        {i.name}
-                        <p>{i.body}</p>
-                      </div>
-                    ))}
-                </div>
-              ) : (
-                <pre className="collab-body">
-                  {current.kind === 'note' ? noteLines(current).join('\n') : current.body || ''}
-                </pre>
-              )}
-              {writable && (
-                <Button
-                  variant="outline"
-                  onClick={async () => {
-                    if (!confirm('ゴミ箱に移動しますか？')) return
-                    try {
-                      await saveItem({ ...current, deleted: true })
-                      select('')
-                    } catch (e) {
-                      fail(errorText(e))
-                    }
-                  }}
-                >
-                  ゴミ箱に移す
-                </Button>
-              )}
-            </div>
-          )}
-        </section>
-      )}
-      {editing && (
-        <Form
-          title={kinds[editing.kind] + 'を編集'}
-          action="保存"
-          close={() => edit(undefined)}
-          submit={async (f) => {
-            const item = {
-              ...editing,
-              name: value(f, 'name'),
-              projectIcon: value(f, 'projectIcon') || undefined,
-              projectColor: value(f, 'projectColor') || undefined,
-            }
-            if (f.has('body')) item.body = value(f, 'body')
-            if (f.has('noteContent')) item.noteContent = String(f.get('noteContent'))
-            if (f.has('state')) item.state = value(f, 'state') as Item['state']
-            if (f.has('parent')) item.parent = value(f, 'parent') || undefined
-            await saveItem(item)
-          }}
-        >
-          <label>
-            名前
-            <Input name="name" defaultValue={editing.name} required maxLength={255} />
-          </label>
-          <ProjectAppearance item={editing} />
-          {['file', 'folder'].includes(editing.kind) && (
-            <label>
-              フォルダ
-              <select name="parent" defaultValue={editing.parent || ''}>
-                <option value="">ルート</option>
-                {state.items
-                  .filter((i) => i.kind === 'folder' && i.id !== editing.id)
-                  .map((i) => (
-                    <option key={i.id} value={i.id}>
-                      {i.name}
-                    </option>
-                  ))}
-              </select>
-            </label>
-          )}
-          {['project', 'task'].includes(editing.kind) && (
-            <label>
-              内容
-              <Textarea name="body" defaultValue={editing.body} />
-            </label>
-          )}
-          {editing.kind === 'task' && (
-            <label>
-              状態
-              <select name="state" defaultValue={editing.state}>
-                {['未着手', '進行中', '保留', '完了'].map((s) => (
-                  <option key={s}>{s}</option>
-                ))}
-              </select>
-            </label>
-          )}
-          {editing.kind === 'note' && editing.noteFormat !== 'board' && (
-            <label>
-              メモ
-              {editing.noteFormat !== 'plain' && editing.noteFormat !== 'markdown'
-                ? '（HTMLソース）'
-                : ''}
-              <Textarea name="noteContent" defaultValue={editing.noteContent} rows={8} />
-            </label>
-          )}
-        </Form>
-      )}
-      {actionError && <p role="alert">{actionError}</p>}
-    </main>
-  )
+
+export async function joinShared(access: string, signedIn: boolean) {
+  if (!signedIn) return login()
+  const m = await request<{ id: string }>(access, 'join', json('POST', {}))
+  location.hash = '/shared/' + m.id
 }

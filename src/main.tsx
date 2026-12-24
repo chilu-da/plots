@@ -22,7 +22,18 @@ import {
 } from '@phosphor-icons/react'
 import '@fontsource-variable/noto-sans-jp'
 import './style.css'
-import { start, useData, session, message, watch, sync, syncState, type Data, isOwner } from './data'
+import {
+  start,
+  useData,
+  session,
+  message,
+  watch,
+  sync,
+  syncState,
+  type Data,
+  isOwner,
+  setSharedData,
+} from './data'
 import { Settings, applyTheme, sections as settingsSections } from './settings'
 import { Button, Empty, Heading, Icon, link, available } from './ui'
 import { Dialog, DialogContent, DialogTitle } from './components/ui/dialog'
@@ -37,7 +48,18 @@ import { integrationNames } from './integrations'
 import { HeaderSearch } from './search'
 import { AccountMenu, Login } from './account'
 import { Brand } from './brand'
-import { ProjectCollaboration, SharedProject, JoinedProjects } from './collaboration'
+import {
+  ProjectCollaboration,
+  JoinedProjects,
+  Chat,
+  Members,
+  useStateInfo,
+  login,
+  joinShared,
+  type State,
+} from './collaboration'
+
+import { projectHref, scopedPath, sharedRoute } from './shared-route'
 
 applyTheme()
 const nav = { projects: 'プロジェクト', files: 'ファイル', tasks: 'タスク', notes: 'メモ' }
@@ -119,7 +141,7 @@ function FrameNav({ d, project, path }: { d: Data; project?: string; path: strin
             key={key}
             data-area={key}
             aria-current={active ? 'page' : undefined}
-            href={project ? '#/p/' + project + '/' + key : '#/' + key}
+            href={project ? projectHref(project, '/' + key) : '#/' + key}
           >
             <Mark size={18} aria-hidden="true" />
             {label}
@@ -129,7 +151,8 @@ function FrameNav({ d, project, path }: { d: Data; project?: string; path: strin
     </nav>
   )
 }
-function Page({ d, hash }: { d: Data; hash: string }) {
+type SharedFrame = { access: string; state: State; refresh: () => Promise<void> }
+function Page({ d, hash, shared }: { d: Data; hash: string; shared?: SharedFrame }) {
   const [path, query] = hash.split('?')
   const params = new URLSearchParams(query)
   const selected = params.get('select') || ''
@@ -142,11 +165,11 @@ function Page({ d, hash }: { d: Data; hash: string }) {
       </Empty>
     )
   if (area === 'settings') return <Settings d={d} section={id} />
-  if (Object.hasOwn(sections, area))
+  if (Object.hasOwn(sections, area) || (shared && tab === 'search'))
     return (
       <Collection
         d={d}
-        which={area as keyof typeof sections}
+        which={(shared && tab === 'search' ? 'search' : area) as keyof typeof sections}
         query={new URLSearchParams(query).get('q') || ''}
       />
     )
@@ -200,7 +223,15 @@ function Page({ d, hash }: { d: Data; hash: string }) {
             <Notes d={d} p={p} />
           )
         ) : section === 'chat' || section === 'members' ? (
-          <ProjectCollaboration project={p.id} tab={section} />
+          shared ? (
+            section === 'chat' ? (
+              <Chat access={shared.access} state={shared.state} />
+            ) : (
+              <Members access={shared.access} state={shared.state} refresh={shared.refresh} />
+            )
+          ) : (
+            <ProjectCollaboration project={p.id} tab={section} />
+          )
         ) : section === 'connections' ? (
           <Connections d={d} p={p} />
         ) : (
@@ -227,13 +258,29 @@ function frameKey(hash: string) {
   return path + (params.size ? '?' + params.toString() : '')
 }
 const narrow = matchMedia('(max-width: 820px)')
-function App() {
-  const [hash, set] = useState(current),
+function WorkspaceApp() {
+  const d = useData()
+  useSyncExternalStore(watch, () => syncState.counter)
+  return <App d={d} />
+}
+function SharedApp({ access }: { access: string }) {
+  const { state, error, load } = useStateInfo(access)
+  if (!state) return <Empty>{error || '読み込み中'}</Empty>
+  setSharedData(access, state.role, state.signedIn, state.project.id, load)
+  const all = [state.project, ...state.items.filter((i) => i.id !== state.project.id)].sort(
+    (a, b) => b.modified - a.modified,
+  )
+  const map = new Map(all.map((i) => [i.id, i]))
+  return (
+    <App d={{ all, map, server: map, pending: [], last: 1 }} shared={{ access, state, refresh: load }} />
+  )
+}
+function App({ d, shared }: { d?: Data; shared?: SharedFrame }) {
+  const [rawHash, set] = useState(current),
     [mobile, resize] = useState(narrow.matches),
     [side, toggle] = useState(false)
   const [error, flash] = useState('')
-  const d = useData()
-  useSyncExternalStore(watch, () => syncState.counter)
+  const hash = shared ? scopedPath(rawHash, shared.state.project.id) : rawHash
   useEffect(() => {
     const change = () => {
       set(current())
@@ -262,7 +309,7 @@ function App() {
   useEffect(() => {
     if (!d) return
     const id = requestAnimationFrame(() => {
-      window.scrollTo(0, Number(sessionStorage.getItem('scroll:' + hash) || 0))
+      window.scrollTo(0, Number(sessionStorage.getItem('scroll:' + rawHash) || 0))
       if (hash === '/search') document.querySelector<HTMLInputElement>('main input')?.focus()
       if (hash.includes('?select=') && !hash.includes('preview='))
         document.querySelector('main [data-selected=true]')?.scrollIntoView({ block: 'center' })
@@ -272,7 +319,7 @@ function App() {
         if (nav && active) nav.scrollLeft = active.offsetLeft - nav.offsetLeft - 12
       }
     })
-    const record = () => sessionStorage.setItem('scroll:' + hash, String(window.scrollY))
+    const record = () => sessionStorage.setItem('scroll:' + rawHash, String(window.scrollY))
     window.addEventListener('scroll', record)
     return () => {
       cancelAnimationFrame(id)
@@ -314,9 +361,9 @@ function App() {
               label="メモ一覧に戻る"
               onClick={() => {
                 location.hash =
-                  new URLSearchParams(hash.split('?')[1]).get('from') === 'all'
+                  !shared && new URLSearchParams(hash.split('?')[1]).get('from') === 'all'
                     ? '#/notes'
-                    : '#/p/' + id + '/notes'
+                    : projectHref(id, '/notes')
               }}
             >
               <CaretLeft size={22} />
@@ -347,7 +394,13 @@ function App() {
         {!settings && !noteFrame && <FrameNav d={d} project={project?.id} path={path} />}
         <div className="tools gap-0 justify-end">
           {!noteFrame && <HeaderSearch d={d} key={hash} />}
-          <AccountMenu route={hash} />
+          {!shared || shared.state.signedIn ? (
+            <AccountMenu route={rawHash} />
+          ) : (
+            <Button variant="ghost" onClick={login}>
+              ログイン
+            </Button>
+          )}
           {!!d.pending.length && !failure && (
             <a
               className="pending notice"
@@ -384,7 +437,14 @@ function App() {
           </Dialog>
         )}
         <main tabIndex={-1} data-frame={frame} data-area={tabKey}>
-          {session.role === 'viewer' && <small>閲覧のみ</small>}
+          {(session.role === 'viewer' || (shared && shared.state.role === 'viewer')) && (
+            <small>閲覧専用</small>
+          )}
+          {shared?.state.invite && shared.state.role !== 'owner' && (
+            <Button variant="outline" onClick={() => joinShared(shared.access, shared.state.signedIn)}>
+              <Users /> メンバーに参加
+            </Button>
+          )}
           {error && (
             <div role="alert">
               {error}
@@ -405,7 +465,7 @@ function App() {
               <Button onClick={() => sync(true)}>再試行</Button>
             </Empty>
           ) : (
-            <Page key={frameKey(hash)} d={d} hash={hash} />
+            <Page key={frameKey(hash)} d={d} hash={hash} shared={shared} />
           )}
         </main>
       </div>
@@ -419,11 +479,11 @@ if (!location.hash && pendingShare && /^#\/(share|shared)\//.test(pendingShare))
   sessionStorage.removeItem('plot-share-return')
   location.hash = pendingShare
 }
-const shared = /^#\/(share|shared)\/([a-f0-9-]+)$/.exec(location.hash)
+const shared = sharedRoute()
 if (shared) {
   root.render(
     <IconContext.Provider value={{ size: 20, 'aria-hidden': true }}>
-      <SharedProject access={(shared[1] === 'share' ? 'link' : 'member') + '/' + shared[2]} />
+      <SharedApp access={(shared[1] === 'share' ? 'link' : 'member') + '/' + shared[2]} />
     </IconContext.Provider>,
   )
 } else
@@ -431,12 +491,12 @@ if (shared) {
     .then(() =>
       root.render(
         <IconContext.Provider value={{ size: 20, 'aria-hidden': true }}>
-          <App />
+          <WorkspaceApp />
         </IconContext.Provider>,
       ),
     )
     .catch((e) => root.render(<Login error={e} />))
 
 window.addEventListener('hashchange', () => {
-  if (/^#\/(share|shared)\//.test(location.hash) !== !!shared) location.reload()
+  if (sharedRoute()?.[0] !== shared?.[0]) location.reload()
 })

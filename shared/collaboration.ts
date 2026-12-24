@@ -26,6 +26,7 @@ export type CommentInput = z.infer<typeof commentSchema>
 export type Attachment = { name: string; mime: string; bytes: number; hash: string }
 export type ProjectMessage = CommentInput & {
   cursor: number
+  mine?: boolean
   id: string
   name: string
   created: number

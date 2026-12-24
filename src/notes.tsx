@@ -1,3 +1,4 @@
+import { projectHref } from './shared-route'
 import { useState } from 'react'
 import {
   FileText,
@@ -146,7 +147,7 @@ export function Notes({ d, p }: { d: Data; p?: Entry }) {
         <div className="note-file-row" key={proj.id}>
           <a
             className="note-file-link"
-            href={'#/p/' + proj.id + '/notes/legacy' + (p ? '' : '?from=all')}
+            href={projectHref(proj.id, '/notes/legacy') + (p ? '' : '?from=all')}
           >
             <span>
               <Chalkboard size={23} />
