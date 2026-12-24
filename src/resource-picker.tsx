@@ -145,10 +145,12 @@ export function ResourcePicker({
       ) : (
         <>
           <Search label="連携先を絞り込む" value={filter} change={search} />
-          {service === 'drive' && <DrivePicker add={add} />}
+          {service === 'drive' && session.storage !== 'gas' && <DrivePicker add={add} />}
           {service === 'drive' && (
             <p className="resource-hint">
-              Plotで作成したファイルと、Plotに許可したファイルを表示します。
+              {session.storage === 'gas'
+                ? 'Plot専用フォルダへ同期したファイルを表示します。'
+                : 'Plotで作成したファイルと、Plotに許可したファイルを表示します。'}
             </p>
           )}
           <ul className="resource-list">

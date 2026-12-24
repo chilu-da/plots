@@ -1,3 +1,4 @@
+import { gasState } from './gas.ts'
 import { z } from 'zod'
 import { idSchema, safeURL, type Entry } from '../shared/model.ts'
 import type { Remote } from '../shared/service.ts'
@@ -126,6 +127,26 @@ async function checks(call: Api, sha: string) {
 }
 export async function inspect(c: Context, id: string): Promise<Remote[]> {
   const item = await target(c, id)
+  if (item.provider === 'drive' && (await gasState(c))) {
+    const state = await gasState(c)
+    if (!state?.paused) {
+      const row = await sql(
+        c,
+        'SELECT name,stamp FROM gas_links WHERE workspace=? AND drive_id=? ORDER BY stamp DESC LIMIT 1',
+        item.target!,
+      ).first<{ name: string; stamp: number }>()
+      if (row)
+        return [
+          {
+            type: 'ファイル',
+            label: row.name,
+            date: new Date(row.stamp).toISOString(),
+            state: 'Plot専用フォルダ',
+            url: 'https://drive.google.com/open?id=' + encodeURIComponent(item.target!),
+          },
+        ]
+    }
+  }
   const call = await client(c, item)
   const rows: Remote[] = []
   if (item.provider === 'github') {

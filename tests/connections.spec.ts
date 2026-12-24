@@ -66,3 +66,34 @@ test('連携状況の読込失敗から再試行し、対象サービスを選�
   await expect(p.getByRole('link', { name: 'Figma の接続設定' })).toBeFocused()
   await expect(p.getByRole('alert')).toHaveCount(0)
 })
+test('Apps Script の接続と初回同期を分けて表示し、停止・再開できる', async ({ page: p }) => {
+  await cloud(p)
+  let paused = false
+  await p.route('**/api/integrations', (r) =>
+    r.fulfill({
+      json: [
+        {
+          provider: 'drive',
+          mode: 'gas',
+          connected: !paused,
+          ready: !paused,
+          paused,
+          gasChecked: 1,
+          gasSuccess: 0,
+        },
+      ],
+    }),
+  )
+  await p.route('**/api/gas-preference', (r) => {
+    paused = r.request().postDataJSON().paused
+    return r.fulfill({ json: { ok: true } })
+  })
+  await p.goto('/#/settings/storage')
+  await p.getByRole('link', { name: 'Google Drive の接続設定' }).click()
+  await expect(p.getByText('接続済み・初回の自動同期待ち')).toBeVisible()
+  await p.getByRole('button', { name: '同期を停止' }).click()
+  await expect(p.getByText('同期を停止中')).toBeVisible()
+  await p.getByRole('button', { name: '同期を再開' }).click()
+  await expect(p.getByText('接続済み・初回の自動同期待ち')).toBeVisible()
+  expect(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+})

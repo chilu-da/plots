@@ -23,6 +23,8 @@ export interface Storage {
   read(location: string): Promise<Response>
 }
 export type Keys = IntegrationKeys & {
+  WORKSPACE?: string
+  PLOT_GAS_KEY_HASH?: string
   GITHUB_TOKEN?: string
   CF_API_TOKEN?: string
   CF_ACCOUNT?: string
@@ -36,6 +38,7 @@ export type Context = {
   actor: string
   email?: string
   authProvider?: 'github' | 'access' | 'google' | 'email'
+  primaryOwner?: boolean
   personal?: boolean
   role: Session['role']
   storage?: Storage

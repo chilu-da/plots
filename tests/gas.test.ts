@@ -1,0 +1,121 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { database } from '../server/disk.ts'
+import { api } from '../server/api.ts'
+import { gasApi, checksum } from '../server/gas.ts'
+import { commit, get, type Context } from '../server/store.ts'
+import { uid } from '../shared/model.ts'
+test('private GAS: handshake, active owner only, upload, idempotent ack, guarded import, pause and scheduled success', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'plot-private-'))
+  const { db, raw } = database(root)
+  t.after(() => {
+    raw.close()
+    rmSync(root, { recursive: true, force: true })
+  })
+  const token = 'a'.repeat(43),
+    encoder = new TextEncoder(),
+    hex = await checksum(encoder.encode(token))
+  const env = { DB: db, WORKSPACE: 'local', SITE_ORIGIN: 'https://plot.test', PLOT_GAS_KEY_HASH: hex }
+  const s: Context = {
+      db,
+      workspace: 'local',
+      actor: 'owner',
+      keys: env,
+      role: 'owner',
+      primaryOwner: true,
+    },
+    app = api(async () => s)
+  const folder = 'privatefolder0001',
+    driveId = 'privatefile000001',
+    entity = uid()
+  function script(op: string, b: object = {}, auth = token) {
+    return gasApi.request(
+      env.SITE_ORIGIN + '/' + op,
+      {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + auth, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folder, ...b }),
+      },
+      env,
+    )
+  }
+  const ui = (url: string, method = 'GET', body?: string) =>
+    app.request('http://localhost/api/' + url, {
+      method,
+      body,
+      headers: { origin: 'http://localhost', 'x-projects': '1', 'content-type': 'application/json' },
+    })
+  assert.equal((await (await ui('session')).json()).storage, 'none')
+  assert.equal((await script('hello', {}, 'ignored')).status, 401)
+  assert.equal((await script('hello')).status, 200)
+  assert.equal((await (await ui('session')).json()).storage, 'gas')
+  assert.equal((await script('pull', { folder: 'wrongFolder001' })).status, 403)
+  for (const change of [
+    { primaryOwner: false },
+    { personal: true },
+    { role: 'editor' as const },
+    { workspace: 'other' },
+  ]) {
+    const altered = api(async () => ({ ...s, ...change }))
+    const resp = await altered.request('http://localhost/api/session')
+    assert.notEqual((await resp.json()).storage, 'gas')
+  }
+  const hash = await checksum(encoder.encode('abc'))
+  assert.equal((await ui('blobs/' + hash + '?size=524289&pos=-1', 'PUT')).status, 413)
+  assert.equal((await ui('blobs/' + hash + '?size=3&pos=0', 'PUT', 'abc')).status, 200)
+  await commit(s, {
+    op: uid(),
+    base: 0,
+    data: { id: entity, name: '一.txt', kind: 'file', hash, bytes: 3 },
+  })
+  assert.equal((await (await script('pull')).json()).items[0].name, '一.txt')
+  assert.equal((await (await script('bytes', { entity, hash })).json()).payload, 'YWJj')
+  for (let i = 0; i < 2; i++) assert.equal((await script('ack', { entity, hash, driveId })).status, 200)
+  assert.equal((await script('ack', { entity, hash, driveId: 'differentFile001' })).status, 409)
+  assert.deepEqual((await (await script('pull')).json()).items, [])
+  assert.equal((await (await ui('resources/drive')).json()).items[0].target, driveId)
+  const next = await checksum(encoder.encode('abcd'))
+  const listed = await script('mapped')
+  assert.equal((await listed.json()).items[0].driveId, driveId)
+  assert.equal(
+    (
+      await script('inbound', {
+        entity,
+        hash,
+        newHash: next,
+        driveId: 'unknownFile0001',
+        payload: 'YWJjZA==',
+      })
+    ).status,
+    404,
+  )
+  for (let i = 0; i < 2; i++)
+    assert.equal(
+      (await script('inbound', { entity, hash, newHash: next, driveId, payload: 'YWJjZA==' })).status,
+      200,
+    )
+  assert.equal((await get(s, entity))?.version, 2)
+  assert.equal(await (await ui('blobs/' + next)).text(), 'abcd')
+  const diverged = await checksum(encoder.encode('new'))
+  await ui('blobs/' + diverged + '?size=3&pos=0', 'PUT', 'new')
+  await commit(s, {
+    op: uid(),
+    base: 2,
+    data: { id: entity, name: '一.txt', kind: 'file', hash: diverged, bytes: 3 },
+  })
+  assert.equal(
+    (await script('inbound', { entity, hash: next, newHash: hash, driveId, payload: 'YWJj' })).status,
+    409,
+  )
+  assert.equal((await script('finish')).status, 200)
+  assert.equal(raw.prepare('select success from gas_state').get()!.success, 0)
+  await script('finish', { scheduled: true })
+  assert.ok(raw.prepare('select success from gas_state').get()!.success)
+  assert.equal((await ui('gas-preference', 'POST', '{"paused":true}')).status, 200)
+  assert.equal((await script('hello')).status, 403)
+  assert.equal((await script('bytes', { entity, hash })).status, 403)
+  assert.equal(await (await ui('blobs/' + hash)).text(), 'abc')
+})

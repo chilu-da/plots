@@ -1,5 +1,6 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose'
 import { Hono } from 'hono'
+import { gasApi } from './gas.ts'
 import { api } from './api.ts'
 import {
   firebaseConfig,
@@ -65,6 +66,7 @@ async function authorize(env: Env, subject: string, email?: string) {
   const isOwner =
     subject === 'github:' + env.GITHUB_OWNER_ID || (email && email === env.OWNER_EMAIL?.toLowerCase())
   if (isOwner) {
+    session.primaryOwner = true
     session.role = 'owner'
     session.actor = env.GITHUB_OWNER_ID ? 'github:' + env.GITHUB_OWNER_ID : subject
     return session
@@ -136,6 +138,7 @@ app.get('/auth/enter', async (c) => {
     return c.redirect('/#login')
   }
 })
+app.route('/api/gas-sync', gasApi)
 app.route('/', api<Env>(authenticate))
 export default {
   fetch(req: Request, env: Env) {
