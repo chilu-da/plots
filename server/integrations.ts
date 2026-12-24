@@ -197,7 +197,7 @@ const endpoints = {
   cloudflare: {
     auth: 'https://dash.cloudflare.com/oauth2/auth',
     token: 'https://dash.cloudflare.com/oauth2/token',
-    scope: 'workers_scripts:read pages:read offline_access',
+    scope: 'workers-scripts.metadata_read page.read offline_access',
   },
   figma: {
     auth: 'https://www.figma.com/oauth',

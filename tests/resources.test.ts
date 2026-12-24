@@ -230,3 +230,105 @@ test('Figmaの期限切れ資格はrefresh専用URLで一度だけ更新する',
     assert.equal((await (await req('/api/resources/figma')).json()).items[0].name, '図面')
   assert.equal(refreshed, 1)
 })
+
+test('Cloudflare OAuthは正規の読み取りスコープとPKCEを使い、再デプロイを許可しない', async (t) => {
+  const { s, req, raw, target } = setup(t)
+  const account = 'a'.repeat(32)
+  Object.assign(s.keys, {
+    CLOUDFLARE_OAUTH_CLIENT_ID: 'test-client',
+    CLOUDFLARE_OAUTH_CLIENT_SECRET: 'test-secret',
+    CLOUDFLARE_OAUTH_ACCOUNT: account,
+    ALLOW_ACTIONS: 'yes',
+  })
+  const start = await req('/api/integrations/cloudflare', { action: 'connect' })
+  assert.equal(start.status, 200)
+  const url = new URL((await start.json()).url)
+  const state = url.searchParams.get('state')!
+  assert.equal(url.origin + url.pathname, 'https://dash.cloudflare.com/oauth2/auth')
+  assert.equal(url.searchParams.get('scope'), 'workers-scripts.metadata_read page.read offline_access')
+  assert.equal(url.searchParams.get('client_id'), 'test-client')
+  assert.equal(url.searchParams.get('client_secret'), null)
+  assert.equal(url.searchParams.get('response_type'), 'code')
+  assert.equal(url.searchParams.get('redirect_uri'), base + '/api/integrations/cloudflare/callback')
+  assert.equal(url.searchParams.get('code_challenge_method'), 'S256')
+  assert.match(state, /^[A-Za-z0-9_-]{43}$/)
+  const challenge = url.searchParams.get('code_challenge')
+  let grants = 0,
+    writes = 0
+  const sha = 'b'.repeat(40)
+  const cfBase = '/client/v4/accounts/' + account
+  globalThis.fetch = async (input, init) => {
+    const u = new URL(String(input))
+    if (u.href === 'https://dash.cloudflare.com/oauth2/token') {
+      assert.equal(init?.method, 'POST')
+      const form = new URLSearchParams(String(init?.body))
+      assert.equal(form.get('client_id'), 'test-client')
+      assert.equal(form.get('client_secret'), 'test-secret')
+      assert.equal(form.get('grant_type'), 'authorization_code')
+      assert.equal(form.get('code'), 'test-code')
+      assert.equal(form.get('redirect_uri'), base + '/api/integrations/cloudflare/callback')
+      const verifier = form.get('code_verifier')!
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))
+      assert.equal(Buffer.from(digest).toString('base64url'), challenge)
+      grants++
+      return Response.json({
+        access_token: 'test-read-token',
+        refresh_token: 'test-refresh',
+        expires_in: 3600,
+      })
+    }
+    assert.equal(u.origin, 'https://api.cloudflare.com')
+    assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer test-read-token')
+    if (init?.method && init.method !== 'GET') writes++
+    if (u.pathname === cfBase + '/workers/scripts')
+      return Response.json({ success: true, result: [{ id: 'example-worker' }] })
+    if (u.pathname === cfBase + '/pages/projects')
+      return Response.json({ success: true, result: [{ name: 'example-pages' }] })
+    if (u.pathname === cfBase + '/pages/projects/example-pages/deployments')
+      return Response.json({
+        success: true,
+        result: [
+          {
+            id: 'example-deploy',
+            environment: 'production',
+            deployment_trigger: { metadata: { commit_hash: sha } },
+          },
+        ],
+      })
+    throw Error(u.href)
+  }
+  const callback = '/api/integrations/cloudflare/callback?state=' + state + '&code=test-code'
+  s.actor = 'unrelated-owner'
+  assert.match((await req(callback)).headers.get('location')!, /failed/)
+  s.actor = 'admin-test'
+  assert.match((await req(callback)).headers.get('location')!, /connected/)
+  assert.match((await req(callback)).headers.get('location')!, /failed/)
+  assert.equal(grants, 1)
+  const sealed = raw.prepare('SELECT secret FROM credentials WHERE provider=?').get('cloudflare')?.secret
+  assert.ok(sealed)
+  assert.ok(!String(sealed).includes('test-read-token'))
+  assert.deepEqual(
+    (await (await req('/api/resources/pages')).json()).items.map((i: { target: string }) => i.target),
+    ['example-pages'],
+  )
+  assert.deepEqual(
+    (await (await req('/api/resources/worker')).json()).items.map((i: { target: string }) => i.target),
+    ['example-worker'],
+  )
+  const id = await target('pages', 'example-pages')
+  const rows = await (await req('/api/services/' + id, {})).json()
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].action, undefined)
+  const denied = await req('/api/services/' + id + '/execute', {
+    op: uid(),
+    version: 1,
+    action: 'retry',
+    id: 'example-deploy',
+    sha,
+    base: 'production',
+    checks: '',
+    confirmed: true,
+  })
+  assert.equal(denied.status, 403)
+  assert.equal(writes, 0)
+})
