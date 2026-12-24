@@ -5,8 +5,6 @@ import {
   FolderOpen,
   CheckCircle,
   Circle,
-  CircleHalf,
-  PauseCircle,
   ArrowUUpLeft,
   Rows,
   SquaresFour,
@@ -29,17 +27,16 @@ import {
 import { editable, save, type Data } from './data'
 import { kinds, type Entry } from '../shared/model'
 const stateMarks = {
-  未着手: [Circle, 'neutral'],
-  進行中: [CircleHalf, 'active'],
-  保留: [PauseCircle, 'hold'],
-  完了: [CheckCircle, 'done'],
+  未着手: 'neutral',
+  進行中: 'active',
+  保留: 'hold',
+  完了: 'done',
 } as const
 function StateMark({ value }: { value: Entry['state'] }) {
   if (!value) return <span>—</span>
-  const [Mark, tone] = stateMarks[value]
+  const tone = stateMarks[value]
   return (
     <span className="state-mark" data-tone={tone}>
-      <Mark size={16} aria-hidden="true" />
       {value}
     </span>
   )
