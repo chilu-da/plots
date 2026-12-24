@@ -33,7 +33,7 @@ export function AccountMenu({ route }: { route: string }) {
           </Popover.Close>
           {session.storage !== 'local' && (
             <form method="post" action="/auth/logout">
-              <button type="submit">ログアウト</button>
+              <button type="submit" className="text-destructive">ログアウト</button>
             </form>
           )}
         </Popover.Content>
@@ -343,7 +343,7 @@ export function Account() {
       {remote && (
         <div className="line">
           <form method="post" action="/auth/logout">
-            <Button type="submit" variant="secondary">
+            <Button type="submit" variant="secondary" className="text-destructive">
               <SignOut />
               ログアウト
             </Button>
