@@ -1,16 +1,16 @@
 import { test, expect } from '@playwright/test'
 
-test('ホームのタブとサイドバーをなくし、長い一覧は画面内だけスクロールする', async ({ page }) => {
+test('ホームのタブをサイドバーへ移し、長い一覧は画面内だけスクロールする', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
   await page.goto('/')
   const header = page.getByRole('banner')
   await expect(header.getByRole('navigation', { name: 'メイン' })).toHaveCount(0)
-  await expect(page.locator('.workspace-sidebar')).toHaveCount(0)
-  await header.getByRole('button', { name: 'Plot' }).click()
-  const menu = page.getByRole('menu', { name: 'ワークスペースメニュー' })
+  await header.getByRole('button', { name: 'サイドバーを開く' }).click()
+  const menu = page.getByRole('navigation', { name: 'サブメニュー' })
   for (const name of ['ホーム', 'ファイル', 'タスク', 'メモ', '受信箱', 'スター', 'ゴミ箱']) {
-    await expect(menu.getByRole('menuitem', { name, exact: true })).toBeVisible()
+    await expect(menu.getByRole('link', { name, exact: true })).toBeVisible()
   }
-  await page.keyboard.press('Escape')
+  await header.getByRole('button', { name: 'サイドバーを閉じる' }).click()
   await page.getByRole('button', { name: '新規作成', exact: true }).click()
   const name = 'スクロール ' + crypto.randomUUID()
   await page.getByLabel('プロジェクト名').fill(name)
@@ -64,11 +64,11 @@ test('ホームのタブとサイドバーをなくし、長い一覧は画面�
   expect(
     await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 1),
   ).toBeTruthy()
-  await header.getByRole('button', { name, exact: true }).click()
-  await page.getByRole('menuitem', { name: 'ホーム', exact: true }).click()
+  await header.getByRole('button', { name: 'サイドバーを開く' }).click()
+  await menu.getByRole('link', { name: 'ホーム', exact: true }).click()
   await expect(page).toHaveURL(/#\/projects$/)
-  await header.getByRole('button', { name: 'Plot' }).click()
-  await menu.getByRole('menuitem', { name: 'ゴミ箱' }).click()
+  await header.getByRole('button', { name: 'サイドバーを開く' }).click()
+  await menu.getByRole('link', { name: 'ゴミ箱' }).click()
   const categories = page.getByRole('tablist', { name: 'ゴミ箱のカテゴリ' })
   await expect(categories.getByRole('tab')).toHaveCount(7)
   await categories.getByRole('tab', { name: 'タスク', exact: true }).click()

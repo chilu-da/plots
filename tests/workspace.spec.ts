@@ -319,7 +319,11 @@ test('設定項目のアイコンと階層を戻る操作', async ({ page }) => 
   await expect(page).toHaveURL(/#\/settings$/)
   const name = '戻る操作 ' + crypto.randomUUID()
   await create(page, name)
-  await projectAction(page, name, 'ホーム')
+  await button(page, 'サイドバーを開く').click()
+  await page
+    .getByRole('navigation', { name: 'サブメニュー' })
+    .getByRole('link', { name: 'ホーム', exact: true })
+    .click()
   await expect(page).toHaveURL(/#\/projects$/)
 })
 

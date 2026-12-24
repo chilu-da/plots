@@ -1,6 +1,12 @@
 import { createRoot } from 'react-dom/client'
 import { lazy, Suspense, useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react'
 import {
+  SidebarSimple,
+  Tray,
+  ClockCounterClockwise,
+  Star,
+  Trash,
+  House,
   FileText,
   CheckSquare,
   NotePencil,
@@ -28,12 +34,15 @@ import {
   setSharedData,
 } from './data'
 import { Settings, applyTheme, sections as settingsSections } from './settings'
-import { Button, Empty, Heading, Icon, Editor, available } from './ui'
+import { Button, Empty, Heading, Icon, Editor, available, link } from './ui'
 import { Collection, Overview, Projects, Tasks, sections } from './lists'
 import { Files } from './files'
 import { Canvas } from './canvas'
 import { Notes } from './notes'
-import { ProjectMenu, WorkspaceMenu } from './project-menu'
+import { ProjectMenu } from './project-menu'
+import { ProjectMark } from './project-appearance'
+import { Dialog, DialogContent, DialogTitle } from './components/ui/dialog'
+import { Brand } from './brand'
 const NoteEditor = lazy(() => import('./note-editor').then((m) => ({ default: m.NoteEditor })))
 import { Connections } from './services'
 import { integrationNames } from './integrations'
@@ -67,6 +76,44 @@ const tabIcons = {
   notes: NotePencil,
   connections: Plugs,
   chat: ChatCircle,
+}
+const narrow = matchMedia('(max-width: 820px)')
+const pages = [
+  ['projects', 'ホーム', House],
+  ['files', 'ファイル', FileText],
+  ['tasks', 'タスク', CheckSquare],
+  ['notes', 'メモ', NotePencil],
+  ['inbox', '受信箱', Tray],
+  ['star', 'スター', Star],
+  ['settings/audit', '変更履歴', ClockCounterClockwise],
+  ['trash', 'ゴミ箱', Trash],
+] as const
+function Side({ d, path, close }: { d: Data; path: string; close?: () => void }) {
+  return (
+    <nav className="side" aria-label="サブメニュー">
+      {pages
+        .filter(([key]) => isOwner() || key !== 'settings/audit')
+        .map(([key, title, Mark]) => (
+          <a
+            key={key}
+            href={'#/' + key}
+            onClick={close}
+            aria-current={path === '/' + key ? 'page' : undefined}
+          >
+            <Mark size={21} />
+            {title}
+          </a>
+        ))}
+      {available(d)
+        .filter((i) => i.kind === 'project' && i.star)
+        .map((i) => (
+          <a className="starlink" key={i.id} href={link(i)} onClick={close}>
+            <ProjectMark item={i} size={19} />
+            {i.name}
+          </a>
+        ))}
+    </nav>
+  )
 }
 function FrameNav({ d, project, path }: { d: Data; project: string; path: string }) {
   const [, , , tab = 'overview'] = path.split('/')
@@ -240,6 +287,8 @@ function SharedApp({ access }: { access: string }) {
 }
 function App({ d, shared }: { d?: Data; shared?: SharedFrame }) {
   const [rawHash, set] = useState(current)
+  const [mobile, setMobile] = useState(narrow.matches)
+  const [side, toggle] = useState(false)
   const [error, flash] = useState('')
   const hash = shared ? scopedPath(rawHash, shared.state.project.id) : rawHash
   useLayoutEffect(() => {
@@ -264,8 +313,14 @@ function App({ d, shared }: { d?: Data; shared?: SharedFrame }) {
   useEffect(() => {
     const change = () => {
       set(current())
+      if (narrow.matches) toggle(false)
       flash('')
     }
+    const update = () => {
+      setMobile(narrow.matches)
+      toggle(false)
+    }
+    narrow.addEventListener('change', update)
     const reject = (e: PromiseRejectionEvent) => {
       flash(message(e.reason))
       e.preventDefault()
@@ -276,6 +331,7 @@ function App({ d, shared }: { d?: Data; shared?: SharedFrame }) {
     return () => {
       window.removeEventListener('hashchange', change)
       window.removeEventListener('projects:navigate', change)
+      narrow.removeEventListener('change', update)
       window.removeEventListener('unhandledrejection', reject)
     }
   }, [])
@@ -335,6 +391,7 @@ function App({ d, shared }: { d?: Data; shared?: SharedFrame }) {
           ? 'settings'
           : 'workspace'
   const tabKey = project ? child || 'overview' : settings ? id || 'overview' : here || 'projects'
+  const canShowSide = !noteFrame && !projectSettings
   const failure = syncState.error || d.pending.find((i) => i.error)?.error
   return (
     <>
@@ -361,7 +418,15 @@ function App({ d, shared }: { d?: Data; shared?: SharedFrame }) {
             >
               <CaretLeft size={22} />
             </Icon>
-          ) : null}
+          ) : (
+            <Icon
+              label={side ? 'サイドバーを閉じる' : 'サイドバーを開く'}
+              aria-expanded={side}
+              onClick={() => toggle(!side)}
+            >
+              <SidebarSimple size={22} />
+            </Icon>
+          )}
           {project && !noteFrame && !projectSettings ? (
             <ProjectMenu key={hash} project={project} tab={tabKey} path={hash} />
           ) : noteFrame || projectSettings ? (
@@ -369,7 +434,13 @@ function App({ d, shared }: { d?: Data; shared?: SharedFrame }) {
               <span className="project-name-text">{frameTitle}</span>
             </h1>
           ) : (
-            <WorkspaceMenu key={hash} title={frameTitle} path={path} />
+            <h1 className="frame-title" title={frameTitle || 'Plot'}>
+              {frameTitle ? (
+                <span className="project-name-text">{frameTitle}</span>
+              ) : (
+                <Brand size={22} />
+              )}
+            </h1>
           )}
         </div>
         {project && !noteFrame && !projectSettings && (
@@ -396,7 +467,22 @@ function App({ d, shared }: { d?: Data; shared?: SharedFrame }) {
           )}
         </div>
       </header>
-      <div className="shell">
+      <div className={'shell' + (side && !mobile && canShowSide ? ' expanded' : '')}>
+        {!mobile && canShowSide && (
+          <aside className="workspace-sidebar" inert={!side}>
+            <Side d={d} path={path} />
+          </aside>
+        )}
+        {mobile && canShowSide && (
+          <Dialog open={side} onOpenChange={toggle}>
+            <DialogContent className="drawer" aria-describedby={undefined}>
+              <DialogTitle>
+                <Brand />
+              </DialogTitle>
+              <Side d={d} path={path} close={() => toggle(false)} />
+            </DialogContent>
+          </Dialog>
+        )}
         <main tabIndex={-1} data-frame={frame} data-area={tabKey}>
           {(session.role === 'viewer' || (shared && shared.state.role === 'viewer')) && (
             <small>閲覧専用</small>

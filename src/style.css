@@ -1552,13 +1552,14 @@ body:has(#root > .app-header) {
   flex: 0 0 auto;
 }
 #root:has(> .app-header) > .shell {
-  display: flex;
+  display: grid;
   flex: 1 1 0;
   min-height: 0;
   min-width: 0;
   overflow: hidden;
 }
 #root > .shell > main {
+  grid-column: 2;
   height: 100%;
   min-height: 0;
   overflow-y: auto;
@@ -1615,4 +1616,27 @@ body:has(#root > .app-header) {
   background: var(--muted);
   color: var(--foreground);
   font-weight: 550;
+}
+
+/* The original collapsible side navigation hosts the former home tabs. */
+#root > .shell > .workspace-sidebar {
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.side a,
+.side .starlink,
+.side a svg {
+  color: var(--foreground);
+}
+.side a svg {
+  flex-shrink: 0;
+}
+.side .starlink svg {
+  color: var(--foreground) !important;
+}
+@media (max-width: 820px) {
+  #root:has(> .app-header) > .shell {
+    display: block;
+  }
 }

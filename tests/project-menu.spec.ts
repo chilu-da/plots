@@ -20,8 +20,8 @@ test('プロジェクト名のメニューで全タブから設定・リネー�
   await expect(tabs.getByRole('link')).toHaveText(['ファイル', 'タスク', 'メモ', '連携', 'チャット'])
   await trigger().click()
   await expect(item('概要')).toHaveAttribute('aria-current', 'page')
-  await expect(item('ホーム')).toBeVisible()
-  for (const itemName of ['ホーム', '概要', 'メンバー', 'プロジェクト設定']) {
+  await expect(item('ホーム')).toHaveCount(0)
+  for (const itemName of ['概要', 'メンバー', 'プロジェクト設定']) {
     expect(
       await item(itemName)
         .locator('svg')
