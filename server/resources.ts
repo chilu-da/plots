@@ -1,4 +1,5 @@
 import { gasState } from './gas.ts'
+import { publicList } from './public-cache.ts'
 import { sql } from './store.ts'
 import { z } from 'zod'
 import { services, validService } from '../shared/model.ts'
@@ -54,8 +55,12 @@ export async function listResources(c: Context, name: string, cursor?: string): 
     Authorization: 'Bearer ' + cred.token,
     Accept: 'application/json',
   }
-  async function read(url: string) {
-    const res = await fetch(url, { headers, redirect: 'manual' })
+  async function read(url: string, etag?: string) {
+    const res = await fetch(url, {
+      headers: { ...headers, ...(etag ? { 'If-None-Match': etag } : {}) },
+      redirect: 'manual',
+    })
+    if (etag && res.status === 304) return res
     if (res.status === 429 || (res.status === 403 && res.headers.get('x-ratelimit-remaining') === '0'))
       fail(429, '連携先の利用上限に達しました。時間をおいて再試行してください。')
     if (!res.ok)
@@ -66,22 +71,35 @@ export async function listResources(c: Context, name: string, cursor?: string): 
   let items: Resource[] = [],
     next: string | undefined
   if (p === 'github') {
-    const res = await read(
+    const url =
       'https://api.github.com/' +
-        (cred.publicOnly ? 'user/repos?visibility=public&sort=updated&' : 'installation/repositories?') +
-        'per_page=50&page=' +
-        page,
-    )
+      (cred.publicOnly ? 'user/repos?visibility=public&sort=updated&' : 'installation/repositories?') +
+      'per_page=50&page=' +
+      page
     type Repo = { full_name: string; description?: string; private?: boolean }
-    const data = (await res.json()) as { repositories: Repo[] } | Repo[]
-    const rows = Array.isArray(data) ? data : data.repositories
-    const repos = cred.publicOnly ? rows.filter((x) => x.private === false) : rows
-    items = repos.map((x) => ({
-      target: x.full_name,
-      name: x.full_name,
-      detail: bounded(x.description, 150),
-    }))
-    if (/rel="next"/.test(res.headers.get('link') || '')) next = String(page + 1)
+    const load = async (previous?: { value: ResourcePage; etag?: string }) => {
+      const res = await read(url, previous?.etag)
+      // 304 revalidates the latest visible public-repository list with GitHub.
+      if (res.status === 304 && previous) return previous
+      const data = (await res.json()) as { repositories: Repo[] } | Repo[]
+      const rows = Array.isArray(data) ? data : data.repositories
+      const repos = cred.publicOnly ? rows.filter((x) => x.private === false) : rows
+      const values = repos
+        .map((x) => ({
+          target: x.full_name,
+          name: x.full_name,
+          detail: bounded(x.description, 150),
+        }))
+        .filter(
+          (x) => x.name && validService(p, x.target) && (!allow || allow.includes(p + ':' + x.target)),
+        )
+        .map((x) => ({ ...x, name: x.name.slice(0, 255) }))
+      const next = /rel="next"/.test(res.headers.get('link') || '') ? String(page + 1) : undefined
+      return { value: { items: values, next }, etag: res.headers.get('etag') || undefined }
+    }
+    if (cred.publicOnly && cred.cacheIdentity)
+      return publicList(c, cred.cacheIdentity, JSON.stringify(['github-candidates', page]), true, load)
+    return (await load()).value
   } else if (p === 'drive') {
     const params = new URLSearchParams({
       q: 'trashed = false',
@@ -144,30 +162,46 @@ export async function listResources(c: Context, name: string, cursor?: string): 
       result_info?: { total_pages?: number; total_count?: number }
     }
     if (p === 'pages') {
-      // Pages accepts at most 10 projects per request. Retain up to 50 per Plot page.
+      // Pages accepts ten projects per request. Discover the page count once,
+      // then fetch the remaining known pages in parallel (at most four).
       const perPage = 10
-      for (let current = page; current < page + 5 && current <= 1000; current++) {
-        const data = (await (
+      const fetchPage = async (current: number) =>
+        (await (
           await read(base + '/pages/projects?per_page=' + perPage + '&page=' + current)
         ).json()) as CloudflareProjects
-        if (!data.result.length) {
+      const first = await fetchPage(page)
+      const total =
+        first.result_info?.total_pages ??
+        (first.result_info?.total_count === undefined
+          ? 0
+          : Math.ceil(first.result_info.total_count / perPage))
+      const end = Number.isSafeInteger(total) ? Math.min(total, page + 4, 1000) : page
+      const remaining = first.result.length
+        ? await Promise.allSettled(
+            Array.from({ length: Math.max(0, end - page) }, (_, i) => fetchPage(page + i + 1)),
+          )
+        : []
+      const results: PromiseSettledResult<CloudflareProjects>[] = [
+        { status: 'fulfilled', value: first },
+        ...remaining,
+      ]
+      for (let i = 0; i < results.length; i++) {
+        const data = results[i]
+        // Retain the existing truncation rule: never emit a later page after an empty page.
+        if (data.status === 'rejected') throw data.reason
+        if (!data.value.result.length) {
           next = undefined
           break
         }
-        for (const row of data.result.slice(0, perPage)) {
+        for (const row of data.value.result.slice(0, perPage)) {
           const target = bounded(row.name)
           items.push({ target, name: target })
         }
-        const total =
-          data.result_info?.total_pages ??
-          (data.result_info?.total_count === undefined
-            ? 0
-            : Math.ceil(data.result_info.total_count / perPage))
+        const current = page + i
         next =
           Number.isSafeInteger(total) && current < Math.min(total, 1000)
             ? String(current + 1)
             : undefined
-        if (!next) break
       }
     } else {
       const data = (await (await read(base + '/workers/scripts')).json()) as CloudflareProjects

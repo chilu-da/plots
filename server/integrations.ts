@@ -1,3 +1,4 @@
+import { invalidatePublicCache } from './public-cache.ts'
 import { enabled as gasEnabled, gasState } from './gas.ts'
 import { CompactEncrypt, compactDecrypt, base64url, importPKCS8, SignJWT } from 'jose'
 import type { Hono } from 'hono'
@@ -125,6 +126,8 @@ async function writeSecret(
   connected = true,
   expected?: string,
 ) {
+  // Credential changes revoke all public list entries for this workspace.
+  if (p === 'github') invalidatePublicCache(s.workspace)
   const secret = await new CompactEncrypt(
     new TextEncoder().encode(JSON.stringify({ workspace: s.workspace, provider: p, value })),
   )
@@ -132,14 +135,16 @@ async function writeSecret(
     .encrypt(key(s))
     .catch(() => fail(503, '連携情報を暗号化できませんでした。'))
   if (expected) {
-    return s.db
+    const result = await s.db
       .prepare(
         'UPDATE credentials SET secret=?,connected=? WHERE workspace=? AND provider=? AND secret=?',
       )
       .bind(secret, Number(connected), s.workspace, p, expected)
       .run()
+    if (p === 'github') invalidatePublicCache(s.workspace)
+    return result
   }
-  return sql(
+  const result = await sql(
     s,
     'INSERT INTO credentials VALUES(?,?,?,?) ON CONFLICT(workspace,provider) DO UPDATE SET secret=excluded.secret,connected=excluded.connected',
     p,
@@ -148,6 +153,8 @@ async function writeSecret(
   )
     .run()
     .catch(() => fail(503, '連携情報を保存できませんでした。'))
+  if (p === 'github') invalidatePublicCache(s.workspace)
+  return result
 }
 async function checked<T>(url: string, init: RequestInit = {}) {
   return checkedResponse<T>(await fetch(url, { ...init, redirect: 'manual' }))
@@ -457,7 +464,7 @@ export async function serviceCredential(s: Context, p: Provider) {
   const { value } = saved
   if (p === 'github') {
     if (value.publicGithub && value.token && publicGithub(s))
-      return { token: value.token, publicOnly: true }
+      return { token: value.token, publicOnly: true, cacheIdentity: saved.record }
     if (!appConfigured(s) || !value.installation) return
     return {
       token: (

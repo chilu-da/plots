@@ -69,7 +69,7 @@ test('private GAS: handshake, active owner only, upload, idempotent ack, guarded
   await commit(s, {
     op: uid(),
     base: 0,
-    data: { id: entity, name: '一.txt', kind: 'file', hash, bytes: 3 },
+    data: { id: entity, name: '一.txt', kind: 'file', hash, bytes: 3, mime: 'text/plain' },
   })
   const editor: Context = { ...s, primaryOwner: false, role: 'editor', actor: 'workspace-editor' }
   await assert.rejects(
@@ -98,6 +98,30 @@ test('private GAS: handshake, active owner only, upload, idempotent ack, guarded
   assert.equal((await script('ack', { entity, hash, driveId: 'differentFile001' })).status, 409)
   assert.deepEqual((await (await script('pull')).json()).items, [])
   assert.equal((await (await ui('resources/drive')).json()).items[0].target, driveId)
+  const previewProject = uid(),
+    connection = uid()
+  await commit(s, { op: uid(), base: 0, data: { kind: 'project', id: previewProject, name: 'テスト' } })
+  await commit(s, {
+    op: uid(),
+    base: 0,
+    data: {
+      kind: 'connection',
+      id: connection,
+      project: previewProject,
+      provider: 'drive',
+      target: driveId,
+      name: 'テスト資料',
+    },
+  })
+  const preview = await ui('services/' + connection + '/drive-preview')
+  assert.equal(preview.status, 200)
+  assert.equal(preview.headers.get('X-Plot-Preview-Type'), 'text/plain')
+  assert.equal(await preview.text(), 'abc')
+  const otherReader = api(async () => ({ ...s, primaryOwner: false, role: 'editor' }))
+  assert.equal(
+    (await otherReader.request('http://localhost/api/services/' + connection + '/drive-preview')).status,
+    403,
+  )
   const next = await checksum(encoder.encode('abcd'))
   raw.prepare('INSERT INTO blobs VALUES(?,?,?,?)').run('local', next, 4, 'existing-oauth-location')
   const listed = await script('mapped')

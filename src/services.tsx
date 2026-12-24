@@ -6,15 +6,27 @@ import type { Service, ServiceDetail } from '../shared/resources'
 import { api, type Data, session, isOwner, post, message, save } from './data'
 import { available, Button, Form, date } from './ui'
 import { DetailPane } from './side-detail'
+import { FigmaPreview } from './figma-preview'
 import { providerIcons, ResourcePicker, settingsURL } from './resource-picker'
 import './resource-style.css'
+import { DrivePreview } from './drive-preview'
 
 const githubKinds = ['PR', 'Issue', 'ブランチ', 'コミット']
 const rowKey = (r: Remote) => r.id || r.sha || r.label
 function groupId(r: Remote) {
   return r.type === 'ブランチ' ? r.label : rowKey(r)
 }
-function ReadDetails({ i, row, deploys }: { i: Entry; row: Remote; deploys: Remote[] }) {
+function ReadDetails({
+  i,
+  row,
+  deploys,
+  onMerge,
+}: {
+  i: Entry
+  row: Remote
+  deploys: Remote[]
+  onMerge: (r: Remote) => void
+}) {
   const [data, set] = useState<ServiceDetail>(),
     [error, show] = useState('')
   const ref = groupId(row)
@@ -44,6 +56,7 @@ function ReadDetails({ i, row, deploys }: { i: Entry; row: Remote; deploys: Remo
       {i.provider === 'github' && !data && !error && <p role="status">詳細を読み込み中</p>}
       {error && <p role="alert">{error}</p>}
       {row.state && <p>{row.state}</p>}
+      {i.provider === 'drive' && row.type === 'ファイル' && <DrivePreview key={i.id} connection={i.id} name={row.label} />}
       <dl className="resource-facts">
         {data?.facts
           .filter(([, v]) => v)
@@ -65,7 +78,17 @@ function ReadDetails({ i, row, deploys }: { i: Entry; row: Remote; deploys: Remo
           </ul>
         </>
       )}
-      {row.checks && <p>{row.checks}</p>}
+      {row.checks && !data && <p>{row.checks}</p>}
+      {data?.merge && session.actions && (
+        <Button
+          variant="secondary"
+          onClick={() =>
+            onMerge({ ...row, ...data.merge, label: '#' + row.id + ' ' + data.title, action: 'merge' })
+          }
+        >
+          マージを確認
+        </Button>
+      )}
       {preview?.url && preview.state === 'success' && (
         <a className="underline" href={preview.url} target="_blank" rel="noreferrer">
           デプロイ先を開く <ArrowSquareOut />
@@ -81,12 +104,17 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
   const q = new URLSearchParams(location.hash.split('?')[1])
   const current = connections.find((i) => i.id === q.get('select')) || connections[0]
   const id = current?.id
+  const selectedKind =
+    current?.provider === 'github'
+      ? githubKinds.find((g) => g === q.get('group')) || githubKinds[0]
+      : undefined
+  const wantDeploys = selectedKind === 'PR' && !!q.get('detail')
   const remote = current?.provider && session.connections.includes(current.provider) && isOwner()
   const depIds = connections
     .filter((i) => i.provider === 'pages' && i.id !== id)
     .map((i) => i.id)
     .join(',')
-  const [all, set] = useState<Remote[]>(),
+  const [result, set] = useState<{ key: string; rows: Remote[] }>(),
     [deploys, otherDeploy] = useState<Remote[]>([]),
     [error, show] = useState(''),
     [version, refresh] = useState(0)
@@ -95,38 +123,70 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
   const [saved, note] = useState(''),
     [saving, submit] = useState(false)
   const pending = d.pending.some((op) => op.data.id === id)
+  const requestKey = JSON.stringify([
+    session.generation,
+    session.workspace,
+    session.user,
+    id,
+    current?.version,
+    selectedKind,
+    version,
+    remote,
+    pending,
+  ])
+  const all = result?.key === requestKey ? result.rows : undefined
+  const adding = q.has('add')
   useEffect(() => {
     const ctrl = new AbortController()
     set(undefined)
     show('')
     note('')
-    otherDeploy([])
-    if (!id || !remote || pending) return
-    const read = (id: string) =>
-      api<Remote[]>('services/' + id, {
-        method: 'POST',
-        body: '{}',
-        headers: { 'Content-Type': 'application/json' },
-        signal: ctrl.signal,
-      })
-    read(id)
+    if (!id || !remote || pending || adding) return
+    api<Remote[]>('services/' + id, {
+      method: 'POST',
+      body: JSON.stringify({ kind: selectedKind }),
+      headers: { 'Content-Type': 'application/json' },
+      signal: ctrl.signal,
+    })
       .then((rows) => {
-        if (!ctrl.signal.aborted) set(rows)
+        if (!ctrl.signal.aborted) set({ key: requestKey, rows })
       })
       .catch((e) => {
         if (!ctrl.signal.aborted) show(message(e))
       })
-    if (current?.provider === 'github' && session.connections.includes('pages') && depIds)
-      void Promise.all(
-        depIds
-          .split(',')
-          .slice(0, 4)
-          .map((x) => read(x).catch(() => [])),
-      ).then((arr) => {
-        if (!ctrl.signal.aborted) otherDeploy(arr.flat())
-      })
     return () => ctrl.abort()
-  }, [id, version, remote, depIds, pending, current?.provider])
+  }, [requestKey, adding])
+  // Preview deployment matching is needed only when a PR detail is open.
+  useEffect(() => {
+    const ctrl = new AbortController()
+    otherDeploy([])
+    if (
+      !id ||
+      !remote ||
+      pending ||
+      adding ||
+      !wantDeploys ||
+      !session.connections.includes('pages') ||
+      !depIds
+    )
+      return
+    void Promise.all(
+      depIds
+        .split(',')
+        .slice(0, 4)
+        .map((x) =>
+          api<Remote[]>('services/' + x, {
+            method: 'POST',
+            body: '{}',
+            headers: { 'Content-Type': 'application/json' },
+            signal: ctrl.signal,
+          }).catch(() => []),
+        ),
+    ).then((arr) => {
+      if (!ctrl.signal.aborted) otherDeploy(arr.flat())
+    })
+    return () => ctrl.abort()
+  }, [requestKey, adding, depIds, wantDeploys])
   if (q.has('add') && isOwner()) {
     const service = q.get('add') || ''
     return (
@@ -141,7 +201,9 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
   }
   const groups =
     current?.provider === 'github' ? githubKinds : [...new Set((all || []).map((r) => r.type))]
-  const group = groups.find((g) => g === q.get('group')) || groups[0]
+  const group =
+    groups.find((g) => g === q.get('group')) ||
+    (current?.provider === 'figma' && groups.includes('デザイン') ? 'デザイン' : groups[0])
   const rows = (all || []).filter((r) => r.type === group)
   const selected = rows.find((r) => groupId(r) === q.get('detail'))
   const href = (group: string, detail?: string) =>
@@ -169,6 +231,28 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
     } finally {
       submit(false)
     }
+  }
+  if (current && selected && current.provider === 'figma' && selected.type === 'デザイン' && remote) {
+    return (
+      <FigmaPreview
+        key={current.id + groupId(selected)}
+        connection={current}
+        row={selected}
+        back={href(group)}
+      >
+        {isOwner() && selected.url && (
+          <Button
+            variant="ghost"
+            disabled={saving}
+            onClick={() => void addNote(selected)}
+            aria-label="メモに追加"
+          >
+            <NotePencil />
+          </Button>
+        )}
+        {saved && <p role="status">{saved}</p>}
+      </FigmaPreview>
+    )
   }
   return (
     <div className={'split-view' + (selected ? ' has-detail' : '')}>
@@ -232,7 +316,7 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
               )
             ) : (
               <>
-                {all && groups.length > 0 && (
+                {groups.length > 0 && (
                   <nav aria-label="連携先の項目" className="resource-strip">
                     {groups.map((g) => (
                       <a key={g} aria-current={group === g ? 'page' : undefined} href={href(g)}>
@@ -249,6 +333,14 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
                       <a
                         className="resource-choice"
                         href={href(r.type, groupId(r))}
+                        onClick={() => {
+                          if (current.provider === 'figma' && r.type === 'デザイン') {
+                            sessionStorage.setItem(
+                              'scroll:' + href(r.type).slice(1),
+                              String(window.scrollY),
+                            )
+                          }
+                        }}
                         aria-current={r === selected ? 'true' : undefined}
                       >
                         <span>
@@ -280,7 +372,13 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
             location.hash = href(group)
           }}
         >
-          <ReadDetails i={current} row={selected} deploys={deploys} />
+          <ReadDetails
+            key={id + ':' + group + ':' + groupId(selected) + ':' + version}
+            i={current}
+            row={selected}
+            deploys={deploys}
+            onMerge={(row) => ask({ row, i: current, op: uid() })}
+          />
           {isOwner() && selected.url && (
             <Button variant="secondary" disabled={saving} onClick={() => void addNote(selected)}>
               <NotePencil />
@@ -288,9 +386,9 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
             </Button>
           )}
           {saved && <p role="status">{saved}</p>}
-          {selected.action && session.actions && (
+          {selected.action === 'retry' && session.actions && (
             <Button variant="secondary" onClick={() => ask({ row: selected, i: current, op: uid() })}>
-              {selected.action === 'merge' ? 'マージを確認' : '再デプロイを確認'}
+              再デプロイを確認
             </Button>
           )}
         </DetailPane>

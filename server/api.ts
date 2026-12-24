@@ -4,9 +4,11 @@ import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
+import { drivePreview } from './drive-preview.ts'
 import { CHUNK, editSchema, idSchema, hashSchema, maxBytes, type Session } from '../shared/model.ts'
 import { blobInfo, changes, commit, fail, owner, sql, writable, type Context } from './store.ts'
 import { inspect, execute, inspectDetail } from './services.ts'
+import { figmaTree, figmaImage } from './figma-preview.ts'
 import { accountRoutes, type AuthContext } from './accounts.ts'
 import { connectedDrive, connectionStatus, integrationRoutes } from './integrations.ts'
 
@@ -226,12 +228,25 @@ export function api<E extends object>(auth: (req: Request, env: E) => Promise<Co
   app.get('/api/resources/:provider', async (c) =>
     c.json(await listResources(c.var.session, c.req.param('provider'), c.req.query('cursor'))),
   )
+  app.get('/api/services/:id/drive-preview', c => drivePreview(c.var.session,c.req.param('id')))
+  app.get('/api/services/:id/figma-tree', async (c) =>
+    c.json(await figmaTree(c.var.session, c.req.param('id'), c.req.query('file'), c.req.query('node'))),
+  )
+  app.get('/api/services/:id/figma-image', async (c) =>
+    figmaImage(c.var.session, c.req.param('id'), c.req.query('file'), c.req.query('node')),
+  )
   app.get('/api/services/:id/detail', async (c) =>
     c.json(
       await inspectDetail(c.var.session, c.req.param('id'), c.req.query('kind'), c.req.query('ref')),
     ),
   )
-  app.post('/api/services/:id', async (c) => c.json(await inspect(c.var.session, c.req.param('id'))))
+  app.post('/api/services/:id', async (c) => {
+    const body = z
+      .object({ kind: z.enum(['PR', 'Issue', 'ブランチ', 'コミット']).optional() })
+      .passthrough()
+      .parse(await c.req.json())
+    return c.json(await inspect(c.var.session, c.req.param('id'), body.kind))
+  })
   app.post('/api/services/:id/execute', async (c) =>
     c.json(await execute(c.var.session, c.req.param('id'), await c.req.json())),
   )

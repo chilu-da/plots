@@ -13,7 +13,7 @@ import {
   type Session,
 } from '../shared/model.ts'
 
-function scope() {
+export function scope() {
   return encodeURIComponent(JSON.stringify([session.generation, session.workspace, session.user]))
 }
 export class Problem extends Error {
@@ -289,7 +289,7 @@ async function cycle(retry: boolean) {
           blocked.has(id) ||
           p.conflict ||
           (p.error && !retry) ||
-          [p.data.project, p.data.parent, p.data.ref].some((k) => k && blocked.has(k))
+          [p.data.project, p.data.parent, p.data.ref, p.data.noteBoard].some((k) => k && blocked.has(k))
         ) {
           blocked.add(id)
           continue
