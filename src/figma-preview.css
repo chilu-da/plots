@@ -1,0 +1,135 @@
+.figma-frame {
+  min-width: 0;
+}
+.figma-heading,
+.figma-preview-heading,
+.figma-layer,
+.figma-select,
+.figma-layer-tabs {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.figma-heading h2,
+.figma-preview-heading h3 {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.figma-workspace {
+  display: grid;
+  grid-template-columns: minmax(12rem, 22rem) minmax(0, 1fr);
+  gap: 1.25rem;
+  min-height: min(70dvh, 44rem);
+  margin-top: 1rem;
+}
+.figma-layers {
+  min-width: 0;
+  padding-inline-end: 0.75rem;
+  border-inline-end: 1px solid var(--border);
+}
+.figma-layer-tabs {
+  gap: 0.65rem;
+  margin-block-end: 0.8rem;
+}
+.figma-layer-tabs button {
+  padding: 0.65rem 0.2rem;
+  color: var(--muted-foreground);
+  border-bottom: 2px solid transparent;
+}
+.figma-layer-tabs button[aria-pressed='true'] {
+  color: var(--foreground);
+  border-color: var(--ring);
+}
+.figma-tree,
+.figma-tree ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.figma-layer {
+  min-height: 40px;
+  gap: 0;
+  border-radius: var(--radius-control);
+}
+.figma-layer[data-selected] {
+  background: var(--muted);
+}
+.figma-layer:hover {
+  background: var(--muted);
+}
+.figma-disclosure {
+  display: grid;
+  place-items: center;
+  flex: 0 0 36px;
+  width: 36px;
+  min-height: 40px;
+}
+.figma-select {
+  flex: 1;
+  min-width: 0;
+  padding: 0.5rem 0.35rem;
+  min-height: 40px;
+  text-align: start;
+}
+.figma-select svg {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+}
+.figma-select span {
+  overflow-wrap: anywhere;
+}
+.figma-component-icon {
+  color: color-mix(in srgb, var(--brand-secondary) 50%, var(--foreground));
+}
+.figma-layer-message {
+  color: var(--muted-foreground);
+  padding: 0.5rem;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+.figma-canvas {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1rem;
+  background: var(--background);
+}
+.figma-preview-heading {
+  align-self: stretch;
+}
+.figma-canvas img {
+  max-width: 100%;
+  max-height: 75dvh;
+  object-fit: contain;
+}
+.figma-mobile-back {
+  display: none !important;
+}
+@container (max-width:44rem) {
+  .figma-workspace {
+    display: block;
+  }
+  .figma-layers {
+    border: 0;
+    padding: 0;
+  }
+  .figma-frame[data-mobile-preview='false'] .figma-canvas,
+  .figma-frame[data-mobile-preview='true'] .figma-layers {
+    display: none;
+  }
+  .figma-mobile-back {
+    display: inline-flex !important;
+  }
+  .figma-disclosure,
+  .figma-select {
+    min-height: 44px;
+  }
+  .figma-disclosure {
+    flex-basis: 44px;
+    width: 44px;
+  }
+}

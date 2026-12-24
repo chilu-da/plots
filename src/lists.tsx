@@ -126,7 +126,11 @@ export function Projects({ d, notes = false }: { d: Data; notes?: boolean }) {
                 <StateMark value={i.state} />
                 <span>
                   {notes
-                    ? children.filter((x) => x.kind === 'note').length + '件'
+                    ? children.filter((x) => x.kind === 'note' && x.noteFormat).length +
+                      (children.some((x) => x.kind === 'note' && !x.noteFormat && !x.noteBoard)
+                        ? 1
+                        : 0) +
+                      '件'
                     : tasks.length
                       ? tasks.filter((t) => t.state === '完了').length + ' / ' + tasks.length
                       : '—'}
@@ -256,7 +260,7 @@ export function Results({ rows, d }: { rows: Entry[]; d: Data }) {
             )}
           </div>
           <time>{date(i.modified)}</time>
-          {(i.deleted || i.kind !== 'note') && <Actions i={i} d={d} />}
+          {(i.deleted || i.kind !== 'note' || i.noteFormat) && <Actions i={i} d={d} />}
         </div>
       ))}
     </>
@@ -279,6 +283,7 @@ export function Collection({
           (i) =>
             i.deleted &&
             (!i.parent || !d.map.get(i.parent)?.deleted) &&
+            (!i.noteBoard || !d.map.get(i.noteBoard)?.deleted) &&
             (!i.project || !d.map.get(i.project)?.deleted),
         )
       : available(d).filter((i) =>

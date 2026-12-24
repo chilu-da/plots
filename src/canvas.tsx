@@ -114,8 +114,20 @@ function NoteForm({
 }
 type Action = { before: Item; after: Item }
 type Point = { x: number; y: number }
-export function Canvas({ d, p, selected }: { d: Data; p: Entry; selected: string }) {
-  const items = available(d).filter((i) => i.project === p.id && i.kind === 'note')
+export function Canvas({
+  d,
+  p,
+  selected,
+  boardId,
+}: {
+  d: Data
+  p: Entry
+  selected: string
+  boardId?: string
+}) {
+  const items = available(d).filter(
+    (i) => i.project === p.id && i.kind === 'note' && !i.noteFormat && i.noteBoard === boardId,
+  )
   const [pan, move] = useState<Point>({ x: 0, y: 0 }),
     [zoom, scale] = useState(1)
   const [shape, choose] = useState<NonNullable<Item['shape']>>('sticky')
@@ -238,6 +250,7 @@ export function Canvas({ d, p, selected }: { d: Data; p: Entry; selected: string
       kind: 'note',
       name: '',
       project: p.id,
+      noteBoard: boardId,
       x: Math.round((32 - pan.x) / zoom + n),
       y: Math.round((32 - pan.y) / zoom + n),
       w,
@@ -252,7 +265,7 @@ export function Canvas({ d, p, selected }: { d: Data; p: Entry; selected: string
           <>
             <div className="tools">
               <select
-                aria-label="メモの種類"
+                aria-label="ボード内の要素の種類"
                 value={shape}
                 onChange={(e) => choose(e.target.value as typeof shape)}
               >

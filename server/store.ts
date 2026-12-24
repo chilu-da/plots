@@ -101,6 +101,13 @@ export async function commit(c: Context, { op, base, data }: Edit) {
   }>()
   const old = await get(c, data.id)
   if ((old?.version ?? 0) !== base || (old && old.kind !== data.kind)) fail(409, '別の変更があります。')
+  if (
+    old?.kind === 'note' &&
+    (old.noteFormat !== data.noteFormat ||
+      old.noteBoard !== data.noteBoard ||
+      old.project !== data.project)
+  )
+    fail(422, 'メモの形式や所属先は変更できません。')
   if (data.kind === 'connection') owner(c)
   if (data.kind === 'file' && !c.primaryOwner && !c.local) {
     // Files may be shared workspace metadata, but a member cannot supply or alter
@@ -123,6 +130,17 @@ export async function commit(c: Context, { op, base, data }: Edit) {
       const project = await get(c, data.project)
       if (!project || project.kind !== 'project' || project.deleted)
         fail(422, 'プロジェクトを復元してください。')
+    }
+    if (data.noteBoard) {
+      const board = await get(c, data.noteBoard)
+      if (
+        !board ||
+        board.kind !== 'note' ||
+        board.noteFormat !== 'board' ||
+        board.project !== data.project ||
+        board.deleted
+      )
+        fail(422, 'ボードを確認してください。')
     }
     if (data.ref) {
       const ref = await get(c, data.ref)

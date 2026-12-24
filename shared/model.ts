@@ -24,6 +24,14 @@ export const shapes = {
   reference: '参照',
   link: 'リンク',
 } as const
+export const noteFormats = {
+  standard: '標準',
+  plain: 'プレーン',
+  rich: 'リッチ',
+  markdown: 'Markdown',
+  board: 'ボード',
+} as const
+export type NoteFormat = keyof typeof noteFormats
 export const services = {
   github: 'GitHub',
   pages: 'Cloudflare Pages',
@@ -77,6 +85,8 @@ export const schema = z
     bytes: z.int().min(0).max(maxBytes).optional(),
     hash: hashSchema.optional(),
     mime: z.string().max(150).optional(),
+    noteFormat: z.enum(Object.keys(noteFormats) as NoteFormat[]).optional(),
+    noteBoard: idSchema.optional(),
     shape: z.enum(Object.keys(shapes) as (keyof typeof shapes)[]).optional(),
     x: coord.optional(),
     y: coord.optional(),
@@ -93,6 +103,16 @@ export const schema = z
     if (i.kind === 'connection')
       return !!(i.project && i.provider && i.target && validService(i.provider, i.target))
     if (i.kind === 'file') return i.bytes !== undefined && !!i.hash
+    if (i.kind !== 'note' && (i.noteFormat || i.noteBoard)) return false
+    if (i.kind === 'note' && i.noteFormat)
+      return (
+        !!i.project &&
+        !i.shape &&
+        !i.noteBoard &&
+        !i.ref &&
+        !i.url &&
+        [i.x, i.y, i.w, i.h].every((n) => n === undefined)
+      )
     if (i.kind === 'note')
       return (
         !!i.project &&
@@ -130,7 +150,7 @@ export function visible(item: Item, byId: Map<string, Item>) {
   while (here) {
     if (here.deleted || seen.has(here.id)) return false
     seen.add(here.id)
-    const next: string | undefined = here.parent || here.project
+    const next: string | undefined = here.parent || here.noteBoard || here.project
     if (!next) return true
     here = byId.get(next)
   }

@@ -1,10 +1,11 @@
 import { gasState } from './gas.ts'
+import { invalidatePublicCache, publicList } from './public-cache.ts'
 import { z } from 'zod'
 import { idSchema, safeURL, type Entry } from '../shared/model.ts'
 import type { Remote } from '../shared/service.ts'
 import { serviceCredential } from './integrations.ts'
 import { get, owner, sql, fail, type Context } from './store.ts'
-async function target(c: Context, id: string) {
+export async function target(c: Context, id: string) {
   owner(c)
   const item = await get(c, idSchema.parse(id))
   if (
@@ -57,8 +58,10 @@ async function client(c: Context, item: Entry) {
       redirect: 'manual',
       headers: { 'User-Agent': 'Plot', Authorization: 'Bearer ' + key },
     })
-    if (!res.ok || ((await res.json()) as { private?: boolean }).private !== false)
+    if (!res.ok || ((await res.json()) as { private?: boolean }).private !== false) {
+      invalidatePublicCache(c.workspace)
       fail(403, '公開リポジトリのみ参照できます。')
+    }
   }
   const cloudflareReadOnly = (p === 'pages' || p === 'worker') && !!credential
   const readOnly = !!credential?.publicOnly || cloudflareReadOnly
@@ -117,7 +120,10 @@ async function client(c: Context, item: Entry) {
     if (data?.success === false) fail(502, '連携先で処理できませんでした。')
     return data
   }
-  return Object.assign(request, { readOnly })
+  return Object.assign(request, {
+    readOnly,
+    publicCredential: p === 'github' && credential?.publicOnly ? credential.cacheIdentity : undefined,
+  })
 }
 type Api = Awaited<ReturnType<typeof client>>
 async function checks(call: Api, sha: string) {
@@ -131,7 +137,7 @@ async function checks(call: Api, sha: string) {
       .join('、') || 'チェックなし'
   )
 }
-export async function inspect(c: Context, id: string): Promise<Remote[]> {
+export async function inspect(c: Context, id: string, kind?: string): Promise<Remote[]> {
   const item = await target(c, id)
   if (item.provider === 'drive' && (await gasState(c))) {
     const state = await gasState(c)
@@ -156,55 +162,68 @@ export async function inspect(c: Context, id: string): Promise<Remote[]> {
   const call = await client(c, item)
   const rows: Remote[] = []
   if (item.provider === 'github') {
-    const [pulls, issues, branches, commits] = await Promise.all(
-      [
-        '/pulls?state=all&per_page=8',
-        '/issues?per_page=10',
-        '/branches?per_page=10',
-        '/commits?per_page=10',
-      ].map((path) => call(path)),
-    )
-    for (const pr of pulls) {
-      const [summary, reviews] = await Promise.all([
-        checks(call, pr.head.sha).catch(() => 'チェック取得不可'),
-        call('/pulls/' + pr.number + '/reviews').catch(() => []),
-      ])
-      rows.push({
-        type: 'PR',
-        id: String(pr.number),
-        label: '#' + pr.number + ' ' + pr.title,
-        url: pr.html_url,
-        sha: pr.head.sha,
-        mergeSha: pr.merged_at ? pr.merge_commit_sha : undefined,
-        branch: pr.head.ref,
-        base: pr.base.ref,
-        state: pr.merged_at ? 'マージ済み' : pr.state === 'open' ? '未マージ' : 'クローズ',
-        date: pr.merged_at || undefined,
-        checks: [summary, ...reviews.map((r: { state: string }) => r.state)].join('、レビュー'),
-        action:
-          !call.readOnly && pr.state === 'open' && !pr.draft && summary !== 'チェック取得不可'
-            ? 'merge'
-            : undefined,
-      })
-    }
-    for (const i of issues)
-      if (!i.pull_request)
+    const load = async () => {
+      // Only the active tab is requested by the UI. Keep the unfiltered API compatible.
+      const paths = {
+        PR: '/pulls?state=all&per_page=8',
+        Issue: '/issues?per_page=10',
+        ブランチ: '/branches?per_page=10',
+        コミット: '/commits?per_page=10',
+      }
+      const selected = kind ? z.enum(['PR', 'Issue', 'ブランチ', 'コミット']).parse(kind) : undefined
+      const [pulls, issues, branches, commits] = await Promise.all(
+        Object.entries(paths).map(([group, path]) =>
+          !selected || group === selected ? call(path) : Promise.resolve([]),
+        ),
+      )
+      for (const pr of pulls) {
+        // Checks and reviews belong to the selected PR, not the list.
         rows.push({
-          type: 'Issue',
-          id: String(i.number),
-          label: '#' + i.number + ' ' + i.title,
-          url: i.html_url,
-          state: i.state,
+          type: 'PR',
+          id: String(pr.number),
+          label: '#' + pr.number + ' ' + pr.title,
+          url: pr.html_url,
+          sha: pr.head.sha,
+          mergeSha: pr.merged_at ? pr.merge_commit_sha : undefined,
+          branch: pr.head.ref,
+          base: pr.base.ref,
+          state: pr.merged_at ? 'マージ済み' : pr.state === 'open' ? '未マージ' : 'クローズ',
+          date: pr.merged_at || undefined,
         })
-    for (const b of branches) rows.push({ type: 'ブランチ', label: b.name, sha: b.commit.sha })
-    for (const r of commits)
-      rows.push({
-        type: 'コミット',
-        label: r.commit.message,
-        url: r.html_url,
-        sha: r.sha,
-        date: r.commit.author.date,
-      })
+      }
+      for (const i of issues)
+        if (!i.pull_request)
+          rows.push({
+            type: 'Issue',
+            id: String(i.number),
+            label: '#' + i.number + ' ' + i.title,
+            url: i.html_url,
+            state: i.state,
+          })
+      for (const b of branches) rows.push({ type: 'ブランチ', label: b.name, sha: b.commit.sha })
+      for (const r of commits)
+        rows.push({
+          type: 'コミット',
+          label: r.commit.message,
+          url: r.html_url,
+          sha: r.sha,
+          date: r.commit.author.date,
+        })
+      return {
+        value: rows.map((row) => ({ ...row, url: row.url && safeURL(row.url) ? row.url : undefined })),
+      }
+    }
+    // client() always rechecks GitHub repo visibility and credential before reaching here.
+    // Private GitHub App and legacy tokens never reuse list results.
+    if (call.publicCredential)
+      return publicList(
+        c,
+        call.publicCredential,
+        JSON.stringify(['github', item.id, item.version, item.target, kind]),
+        false,
+        load,
+      )
+    return (await load()).value
   } else if (item.provider === 'drive') {
     const f = await call('?fields=id,name,mimeType,modifiedTime,size,trashed,webViewLink')
     if (f.trashed) fail(404, 'このファイルはGoogle Driveのゴミ箱にあります。')
@@ -219,18 +238,21 @@ export async function inspect(c: Context, id: string): Promise<Remote[]> {
     item.provider === 'figma' &&
     item.target!.startsWith('https://www.figma.com/files/project/')
   ) {
-    const folder = await call('/meta')
+    const [folder, files] = await Promise.all([
+      call('/meta'),
+      c.keys.FIGMA_TEAM_IDS ? call('/files') : Promise.resolve(undefined),
+    ])
     rows.push({
       type: 'プロジェクト',
       label: folder.name,
       date: folder.updated_at,
       state: typeof folder.file_count === 'number' ? folder.file_count + 'ファイル' : undefined,
     })
-    if (c.keys.FIGMA_TEAM_IDS) {
-      const files = await call('/files')
+    if (files) {
       for (const f of (files.files || []).slice(0, 100))
         rows.push({
           type: 'デザイン',
+          id: f.key,
           label: f.name,
           url: 'https://www.figma.com/design/' + encodeURIComponent(f.key),
           date: f.last_modified,
@@ -238,30 +260,14 @@ export async function inspect(c: Context, id: string): Promise<Remote[]> {
     }
   } else if (item.provider === 'figma') {
     const key = item.target!
-    const cache = await sql(
-      c,
-      'SELECT data FROM remote_cache WHERE workspace=? AND target=? AND expires>?',
-      key,
-      Date.now(),
-    ).first<{ data: string }>()
-    if (cache) return JSON.parse(cache.data)
-    const file = await call('?depth=2')
-    rows.push({ type: 'デザイン', label: file.name, url: key, date: file.lastModified })
-    for (const page of file.document.children)
-      for (const frame of page.children || [])
-        if (frame.type === 'FRAME') {
-          const url = new URL(key)
-          url.searchParams.set('node-id', frame.id)
-          rows.push({ type: 'フレーム', label: frame.name, url: String(url) })
-          if (rows.length >= 100) break
-        }
-    await sql(
-      c,
-      'INSERT OR REPLACE INTO remote_cache VALUES (?,?,?,?)',
-      key,
-      Date.now() + 7 * 86400000,
-      JSON.stringify(rows),
-    ).run()
+    const file = await call('?depth=1')
+    rows.push({
+      type: 'デザイン',
+      id: new URL(key).pathname.split('/')[2],
+      label: file.name,
+      url: key,
+      date: file.lastModified,
+    })
   } else {
     const data = await call('/deployments')
     for (const d of (data.result.deployments ?? data.result).slice(0, 20)) {
@@ -366,7 +372,24 @@ export async function inspectDetail(c: Context, id: string, kind?: string, ref?:
     ]
     if (row.user?.login) facts.push(['作成者', row.user.login])
     if (row.base?.ref && row.head?.ref) facts.push(['ブランチ', row.head.ref + ' → ' + row.base.ref])
-    return { title: row.title, body: String(row.body || '').slice(0, 16000), facts }
+    let merge: { sha: string; base: string; branch: string; checks: string } | undefined
+    if (type === 'PR' && row.head?.sha) {
+      const [summary, reviews] = await Promise.all([
+        checks(call, row.head.sha).catch(() => 'チェック取得不可'),
+        call('/pulls/' + key + '/reviews').catch(() => []),
+      ])
+      const status = [summary, ...reviews.map((r: { state: string }) => r.state)].join('、レビュー')
+      facts.push(['チェック', status])
+      if (
+        !call.readOnly &&
+        row.state === 'open' &&
+        !row.draft &&
+        row.base?.ref &&
+        summary !== 'チェック取得不可'
+      )
+        merge = { sha: row.head.sha, base: row.base.ref, branch: row.head.ref, checks: status }
+    }
+    return { title: row.title, body: String(row.body || '').slice(0, 16000), facts, merge }
   }
   if (type === 'コミット') {
     if (!/^[a-f0-9]{40}$/i.test(key)) fail(400, 'コミットを選び直してください。')

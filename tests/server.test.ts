@@ -285,3 +285,81 @@ test('Drive の連携を始めると認可 URL を受け取り、同意前は未
     local.every((p: { ready: boolean; restriction?: string }) => !p.ready && p.restriction === 'local'),
   )
 })
+
+test('GitHub連携の初回PR一覧では他のタブとPR詳細を取得せず、選択したPRのみ詳細確認', async (t) => {
+  const { ctx, request } = setup(t)
+  const p = project()
+  await commit(ctx, edit(p))
+  const repo: Item = {
+    kind: 'connection',
+    id: uid(),
+    name: '測定用リポジトリ',
+    project: p.id,
+    provider: 'github',
+    target: 'fixture/plot',
+  }
+  await commit(ctx, edit(repo))
+  ctx.keys = { GITHUB_TOKEN: 'fixture-only' }
+  const sha = 'f'.repeat(40)
+  const calls: string[] = []
+  const pull = (n: number) => ({
+    number: n,
+    html_url: 'https://github.com/fixture/plot/pull/' + n,
+    title: 'PR ' + n,
+    state: 'open',
+    draft: false,
+    head: { sha, ref: 'topic' },
+    base: { ref: 'main' },
+  })
+  const original = globalThis.fetch
+  t.after(() => {
+    globalThis.fetch = original
+  })
+  globalThis.fetch = async (input) => {
+    const url = new URL(String(input)),
+      path = url.pathname.replace('/repos/fixture/plot', '')
+    calls.push(path)
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    if (path === '/pulls') return Response.json(Array.from({ length: 8 }, (_, i) => pull(i + 1)))
+    if (path === '/pulls/3') return Response.json(pull(3))
+    if (path === '/pulls/3/reviews') return Response.json([{ state: 'APPROVED' }])
+    if (path.endsWith('/check-runs'))
+      return Response.json({
+        check_runs: [{ name: 'test', conclusion: 'success', status: 'completed' }],
+      })
+    if (path === '/branches') return Response.json([{ name: 'main', commit: { sha } }])
+    return Response.json([])
+  }
+  const start = performance.now()
+  const rows = await (
+    await request('/api/services/' + repo.id, 'POST', JSON.stringify({ kind: 'PR' }))
+  ).json()
+  const elapsed = Math.round(performance.now() - start)
+  assert.equal(rows.length, 8)
+  assert.deepEqual(calls, ['/pulls'])
+  assert.ok(rows.every((r: { action?: string }) => !r.action))
+  console.log(
+    'Fixture: PR list ' + elapsed + ' ms, ' + calls.length + ' upstream call(s) at fixed 80 ms each.',
+  )
+  calls.length = 0
+  const detail = await (await request('/api/services/' + repo.id + '/detail?kind=PR&ref=3')).json()
+  assert.deepEqual(
+    calls.sort(),
+    ['/pulls/3', '/pulls/3/reviews', '/commits/' + sha + '/check-runs'].sort(),
+  )
+  assert.deepEqual(detail.merge, {
+    sha,
+    base: 'main',
+    branch: 'topic',
+    checks: 'test success、レビューAPPROVED',
+  })
+  calls.length = 0
+  const branches = await (
+    await request('/api/services/' + repo.id, 'POST', JSON.stringify({ kind: 'ブランチ' }))
+  ).json()
+  assert.deepEqual(calls, ['/branches'])
+  assert.equal(branches[0].label, 'main')
+  calls.length = 0
+  await assert.rejects(inspect({ ...ctx, role: 'viewer' }, repo.id, 'PR'), { status: 403 })
+  assert.equal(calls.length, 0)
+})

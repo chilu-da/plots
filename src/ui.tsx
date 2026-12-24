@@ -25,6 +25,13 @@ export const link = (i: Item) => {
   const base = i.project ? '#/p/' + i.project + '/' : '#/'
   if (i.kind === 'folder') return base + 'files/' + i.id
   if (i.kind === 'file') return base + 'files/' + (i.parent || '') + '?select=' + i.id
+  if (i.kind === 'note')
+    return (
+      base +
+      'notes/' +
+      (i.noteFormat ? i.id : i.noteBoard || 'legacy') +
+      (i.noteFormat ? '' : '?select=' + i.id)
+    )
   return base + { task: 'tasks', note: 'notes', connection: 'connections' }[i.kind] + '?select=' + i.id
 }
 export const date = (n: number) =>
@@ -385,7 +392,7 @@ export function Remove({
         after?.()
       }}
     >
-      {items.some((i) => ['project', 'folder'].includes(i.kind)) && (
+      {items.some((i) => ['project', 'folder'].includes(i.kind) || i.noteFormat === 'board') && (
         <p>中の項目も一覧から消えます。ゴミ箱から復元できます。</p>
       )}
     </Form>

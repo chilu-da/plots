@@ -8,6 +8,7 @@ import { database } from '../server/disk.ts'
 import { commit, type Context } from '../server/store.ts'
 import { uid, type Item } from '../shared/model.ts'
 import { CompactEncrypt } from 'jose'
+import { invalidatePublicCache } from '../server/public-cache.ts'
 const base = 'http://localhost'
 function setup(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'plot-provider-'))
@@ -350,6 +351,8 @@ test('Pagesの候補を10件ずつ最大50件取得し、最終ページ・空�
   let total = 58
   let emptyPage = 0
   const visited: number[] = []
+  let active = 0,
+    peak = 0
   globalThis.fetch = async (input, init) => {
     const url = new URL(String(input))
     assert.equal(url.origin, 'https://api.cloudflare.com')
@@ -358,6 +361,9 @@ test('Pagesの候補を10件ずつ最大50件取得し、最終ページ・空�
     assert.equal(url.searchParams.get('per_page'), '10')
     const page = Number(url.searchParams.get('page'))
     visited.push(page)
+    peak = Math.max(peak, ++active)
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    active--
     const rows =
       page === emptyPage
         ? []
@@ -372,7 +378,12 @@ test('Pagesの候補を10件ずつ最大50件取得し、最終ページ・空�
   }
   const list = async (cursor?: string) =>
     (await req('/api/resources/pages' + (cursor ? '?cursor=' + cursor : ''))).json()
+  const started = performance.now()
   const first = await list()
+  console.log(
+    'Fixture Pages: ' + Math.round(performance.now() - started) + 'ms; peak concurrent requests ' + peak,
+  )
+  assert.equal(peak, 4)
   assert.equal(first.items.length, 50)
   assert.equal(first.next, '6')
   assert.deepEqual(visited, [1, 2, 3, 4, 5])
@@ -387,7 +398,7 @@ test('Pagesの候補を10件ずつ最大50件取得し、最終ページ・空�
   const incomplete = await list()
   assert.equal(incomplete.items.length, 10)
   assert.equal(incomplete.next, undefined)
-  assert.deepEqual(visited, [1, 2])
+  assert.deepEqual(visited, [1, 2, 3, 4, 5])
   visited.length = 0
   emptyPage = 1
   assert.deepEqual(await list(), { items: [] })
@@ -399,4 +410,162 @@ test('Pagesの候補を10件ずつ最大50件取得し、最終ページ・空�
   assert.equal(bounded.items.length, 20)
   assert.equal(bounded.next, undefined)
   assert.deepEqual(visited, [999, 1000])
+})
+
+test('Driveプレビューは追加権限なし。形式、大きさ、ファイルの閲覧権限を表示直前に検査する', async (t) => {
+  const { s, req, credential, target } = setup(t)
+  await credential('drive', { refresh: 'test-refresh', identity: 'one' })
+  const connection = await target('drive', 'drive-fixture01')
+  let mime = 'application/vnd.google-apps.document',
+    allowed = true,
+    bytes = 0
+  globalThis.fetch = async (input, init) => {
+    const u = new URL(String(input))
+    if (u.href === 'https://oauth2.googleapis.com/token')
+      return Response.json({ access_token: 'scope-drive', expires_in: 3600 })
+    assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer scope-drive')
+    assert.equal(u.hostname, 'www.googleapis.com')
+    if (u.searchParams.has('fields'))
+      return Response.json({
+        id: 'drive-fixture01',
+        trashed: false,
+        mimeType: mime,
+        capabilities: { canDownload: allowed },
+      })
+    bytes++
+    if (mime === 'application/vnd.google-apps.document') {
+      assert.equal(u.pathname, '/drive/v3/files/drive-fixture01/export')
+      assert.equal(u.searchParams.get('mimeType'), 'text/plain')
+    } else assert.equal(u.searchParams.get('alt'), 'media')
+    return new Response(bytes > 1 ? 'A'.repeat(1024 * 1024 + 1) : '打ち合わせメモ')
+  }
+  const read = () => req('/api/services/' + connection + '/drive-preview')
+  const first = await read()
+  assert.equal(first.status, 200)
+  assert.equal(first.headers.get('x-plot-preview-type'), 'text/plain')
+  assert.equal(await first.text(), '打ち合わせメモ')
+  mime = 'application/pdf'
+  assert.equal((await read()).status, 204)
+  mime = 'text/plain'
+  allowed = false
+  assert.equal((await read()).status, 403)
+  assert.equal(bytes, 1)
+  allowed = true
+  assert.equal((await read()).status, 413)
+  s.role = 'viewer'
+  assert.equal((await read()).status, 403)
+  s.role = 'owner'
+  s.workspace = 'separate-workspace'
+  assert.equal((await read()).status, 404)
+})
+
+test('公開GitHub一覧の再訪、候補ETag、並行取得、権限・認証・版・TTL失効を測定', async (t) => {
+  const { s, raw, req, credential, target } = setup(t)
+  await credential('github', { token: 'test-only', publicGithub: true })
+  const id = await target('github', 'fixture/plot')
+  const list = () => req('/api/services/' + id, { kind: 'PR' })
+  const candidates = () => req('/api/resources/github')
+  let repos = 0,
+    details = 0,
+    candidateCalls = 0,
+    wasConditional = 0
+  let privateRepo = false,
+    revoked = false
+  const sha = 'e'.repeat(40)
+  globalThis.fetch = async (input, init) => {
+    const u = new URL(String(input))
+    const headers = new Headers(init?.headers)
+    if (u.pathname === '/user/repos') {
+      candidateCalls++
+      if (revoked) return new Response(null, { status: 401 })
+      if (headers.get('if-none-match') === 'fixture-etag') {
+        wasConditional++
+        await new Promise((r) => setTimeout(r, 10))
+        return new Response(null, { status: 304 })
+      }
+      await new Promise((r) => setTimeout(r, 80))
+      return Response.json(
+        [
+          { full_name: 'fixture/plot', private: false },
+          { full_name: 'fixture/private', private: true },
+        ],
+        { headers: { etag: 'fixture-etag' } },
+      )
+    }
+    if (u.pathname === '/repos/fixture/plot') {
+      repos++
+      await new Promise((r) => setTimeout(r, 80))
+      return revoked ? new Response(null, { status: 401 }) : Response.json({ private: privateRepo })
+    }
+    if (u.pathname === '/repos/fixture/plot/pulls') {
+      details++
+      await new Promise((r) => setTimeout(r, 80))
+      return Response.json([
+        { number: 1, title: 'PR', state: 'open', head: { sha, ref: 'topic' }, base: { ref: 'main' } },
+      ])
+    }
+    throw Error(u.href)
+  }
+  async function measured(request: () => Promise<Response> | Response) {
+    const start = performance.now()
+    const res = await request()
+    assert.equal(res.status, 200)
+    return { elapsed: Math.round(performance.now() - start), data: await res.json() }
+  }
+  const cold = await measured(list)
+  const warm = await measured(list)
+  assert.deepEqual(cold.data, warm.data)
+  assert.equal(repos, 2) // Visibility and credential checked on every request.
+  assert.equal(details, 1)
+  const candidatesCold = await measured(candidates)
+  const candidatesWarm = await measured(candidates)
+  assert.deepEqual(candidatesCold.data, candidatesWarm.data)
+  assert.deepEqual(
+    candidatesWarm.data.items.map((x: { target: string }) => x.target),
+    ['fixture/plot'],
+  )
+  assert.equal(wasConditional, 1)
+  console.log(
+    'GitHub public cold/warm fixture ms: ' +
+      JSON.stringify({
+        list: [cold.elapsed, warm.elapsed],
+        candidates: [candidatesCold.elapsed, candidatesWarm.elapsed],
+      }),
+  )
+  invalidatePublicCache(s.workspace)
+  await Promise.all([list(), list(), list()])
+  assert.equal(details, 2) // Concurrent reads share one data fetch, never authorization.
+  s.actor = 'other-owner'
+  await measured(list)
+  assert.equal(details, 3)
+  s.actor = 'admin-test'
+  raw.prepare('UPDATE replica SET generation=? WHERE id=1').run('new-generation')
+  await measured(list)
+  assert.equal(details, 4)
+  // Role, repo visibility and revoked credentials cannot disclose cached content.
+  s.role = 'viewer'
+  assert.equal((await list()).status, 403)
+  s.role = 'owner'
+  privateRepo = true
+  assert.equal((await list()).status, 403)
+  privateRepo = false
+  revoked = true
+  assert.equal((await list()).status, 403)
+  assert.equal((await candidates()).status, 502)
+  revoked = false
+  const now = Date.now
+  Date.now = () => now() + 16_000
+  try {
+    await measured(list)
+  } finally {
+    Date.now = now
+  }
+  assert.equal(details, 5)
+  // Credential replacement, even with the same OAuth token, cannot reuse old data.
+  await credential('github', { token: 'test-only', publicGithub: true })
+  await measured(list)
+  assert.equal(details, 6)
+  await req('/api/integrations/github', { action: 'disconnect' })
+  assert.equal((await list()).status, 503)
+  assert.equal((await candidates()).status, 409)
 })

@@ -5,7 +5,7 @@ import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
 import { generateKeyPair, exportJWK, SignJWT } from 'jose'
 import { authenticate } from '../server/worker.ts'
 import { commit, changes, get, type Database } from '../server/store.ts'
-import { uid } from '../shared/model.ts'
+import { schema, uid, visible, type Item } from '../shared/model.ts'
 
 test('D1 でマイグレーション、署名と対象の照合、所属の失効、変更の反映を検証', async (t) => {
   const mf = new Miniflare(
@@ -63,6 +63,76 @@ test('D1 でマイグレーション、署名と対象の照合、所属の失�
   const saved = await commit(c, { op: uid(), base: 0, data: item })
   assert.equal((await get(c, item.id))?.version, 1)
   assert.deepEqual(await changes(c, 0), [saved])
+  const legacy: Item = {
+    id: uid(),
+    kind: 'note',
+    project: item.id,
+    name: '旧カード',
+    shape: 'sticky',
+    x: 36,
+    y: -15,
+    w: 250,
+    h: 160,
+    body: '旧本文',
+  }
+  await commit(c, { op: uid(), base: 0, data: schema.parse(legacy) })
+  const formats = ['standard', 'plain', 'rich', 'markdown', 'board'] as const
+  const notes = formats.map((noteFormat) =>
+    schema.parse({
+      id: uid(),
+      kind: 'note',
+      project: item.id,
+      name: noteFormat,
+      noteFormat,
+      body: noteFormat === 'board' ? '' : '# テスト',
+    }),
+  )
+  for (const note of notes) await commit(c, { op: uid(), base: 0, data: note })
+  const board = notes.at(-1)!
+  const card = schema.parse({ ...legacy, id: uid(), noteBoard: board.id })
+  await commit(c, { op: uid(), base: 0, data: card })
+  assert.deepEqual(schema.parse(legacy), legacy)
+  assert.equal((await get(c, legacy.id))?.x, 36)
+  assert.equal((await get(c, legacy.id))?.body, '旧本文')
+  for (const note of notes) assert.equal((await get(c, note.id))?.noteFormat, note.noteFormat)
+  assert.equal((await get(c, card.id))?.noteBoard, board.id)
+  const other = { ...item, id: uid() }
+  await commit(c, { op: uid(), base: 0, data: other })
+  await assert.rejects(
+    commit(c, { op: uid(), base: 0, data: { ...card, id: uid(), project: other.id } }),
+    { status: 422 },
+  )
+  await assert.rejects(
+    commit({ ...c, role: 'viewer' }, { op: uid(), base: 0, data: { ...card, id: uid() } }),
+    { status: 403 },
+  )
+  await assert.rejects(
+    commit(c, { op: uid(), base: 0, data: { ...card, id: uid(), noteBoard: notes[0].id } }),
+    { status: 422 },
+  )
+  const deleted = { ...board, deleted: true }
+  await commit(c, { op: uid(), base: 1, data: deleted })
+  assert.equal(
+    visible(
+      card,
+      new Map<string, Item>([
+        [board.id, deleted],
+        [item.id, item],
+      ]),
+    ),
+    false,
+  )
+  await commit(c, { op: uid(), base: 2, data: board })
+  assert.equal(
+    visible(
+      card,
+      new Map<string, Item>([
+        [board.id, board],
+        [item.id, item],
+      ]),
+    ),
+    true,
+  )
   await db.prepare("DELETE FROM memberships WHERE workspace='test'").run()
   await assert.rejects(authenticate(req, env), { status: 403 })
   const visitor = await new SignJWT({ email: 'visitor@example.org' })

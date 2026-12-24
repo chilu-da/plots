@@ -94,6 +94,10 @@ test('フォルダ、複数選択、移動、分割転送、ダウンロード�
 test('キャンバスの保存、ドラッグ、サイズ変更、取り消しとやり直し', async ({ page: p }) => {
   await create(p, 'メモテスト')
   await tab(p, 'メモ').click()
+  await button(p, '新規作成').click()
+  await p.getByLabel('メモ名').fill('ボードテスト')
+  await p.getByRole('radio', { name: 'ボード' }).check()
+  await button(p, '作成').click()
   await button(p, '追加').click()
   await p.getByLabel('タイトル').fill('候補')
   await p.getByLabel('内容').fill('打ち合わせ')
@@ -188,11 +192,20 @@ test('ファイルの版管理、未接続の連携先、アーカイブと絞�
     .poll(
       async () =>
         await p.evaluate(async () => {
-          const data = await (await fetch('/api/changes')).json()
-          return data.filter(
-            (x: { item: { name: string; version: number } }) =>
-              x.item.name === '経過.txt' && x.item.version === 2,
-          ).length
+          const project = location.hash.split('/')[2]
+          let after = 0
+          while (true) {
+            const rows = await (await fetch('/api/changes?after=' + after)).json()
+            if (
+              rows.some(
+                (x: { item: { project: string; name: string; version: number } }) =>
+                  x.item.project === project && x.item.name === '経過.txt' && x.item.version === 2,
+              )
+            )
+              return 1
+            if (rows.length < 50 || rows.at(-1).cursor <= after) return 0
+            after = rows.at(-1).cursor
+          }
         }),
     )
     .toBeGreaterThan(0)

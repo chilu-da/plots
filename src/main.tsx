@@ -25,7 +25,8 @@ import { Button, Empty, Heading, Icon, link, available } from './ui'
 import { Dialog, DialogContent, DialogTitle } from './components/ui/dialog'
 import { Collection, Overview, Projects, Tasks, sections } from './lists'
 import { Files } from './files'
-import { Canvas } from './canvas'
+import { Notes, NotePage, noteFrame } from './notes'
+import { BackLink } from './ui'
 import { Connections } from './services'
 import { integrationNames } from './integrations'
 import { HeaderSearch } from './search'
@@ -159,7 +160,19 @@ function Page({ d, hash }: { d: Data; hash: string }) {
         )
       ) : p ? (
         section === 'notes' ? (
-          <Canvas d={d} p={p} selected={selected} />
+          sub || selected ? (
+            <NotePage
+              d={d}
+              p={p}
+              noteId={
+                sub ||
+                (d.map.get(selected)?.noteFormat ? selected : d.map.get(selected)?.noteBoard || 'legacy')
+              }
+              selected={selected}
+            />
+          ) : (
+            <Notes d={d} p={p} />
+          )
         ) : section === 'connections' ? (
           <Connections d={d} p={p} />
         ) : (
@@ -236,27 +249,33 @@ function App() {
   const [, here, id, child] = path.split('/')
   const project =
     here === 'p' ? available(d).find((i) => i.kind === 'project' && i.id === id) : undefined
+  const note = project && child === 'notes' ? noteFrame(d, project, hash) : undefined
   const settings = here === 'settings'
   const providerTitle = ['connections', 'storage'].includes(id)
     ? integrationNames[child as keyof typeof integrationNames]
     : undefined
   const frameTitle =
+    note?.title ??
     project?.name ??
     (settings ? providerTitle || settingsSections[id as keyof typeof settingsSections] || '設定' : '')
-  const frame = project ? 'project' : settings ? 'settings' : 'workspace'
+  const frame = note ? 'note' : project ? 'project' : settings ? 'settings' : 'workspace'
   const tabKey = project ? child || 'overview' : settings ? id || 'overview' : here || 'projects'
   const failure = syncState.error || d.pending.find((i) => i.error)?.error
   return (
     <>
       <header className="app-header" data-frame={frame} data-area={tabKey}>
         <div className="brand">
-          <Icon
-            label={side ? 'サイドバーを閉じる' : 'サイドバーを開く'}
-            aria-expanded={side}
-            onClick={() => toggle(!side)}
-          >
-            <SidebarSimple size={22} />
-          </Icon>
+          {note ? (
+            <BackLink href={'#/p/' + project!.id + '/notes'} label="メモ一覧に戻る" />
+          ) : (
+            <Icon
+              label={side ? 'サイドバーを閉じる' : 'サイドバーを開く'}
+              aria-expanded={side}
+              onClick={() => toggle(!side)}
+            >
+              <SidebarSimple size={22} />
+            </Icon>
+          )}
           {frameTitle ? (
             <h1 className="frame-title" title={frameTitle}>
               {frameTitle}
@@ -270,9 +289,9 @@ function App() {
             )
           )}
         </div>
-        {!settings && <FrameNav d={d} project={project?.id} path={path} />}
+        {!settings && !note && <FrameNav d={d} project={project?.id} path={path} />}
         <div className="tools gap-0 justify-end">
-          <HeaderSearch d={d} key={hash} />
+          {!note && <HeaderSearch d={d} key={hash} />}
           <AccountMenu route={hash} />
           {!!d.pending.length && !failure && (
             <a
@@ -286,8 +305,8 @@ function App() {
           )}
         </div>
       </header>
-      <div className={'shell ' + (side && !mobile ? 'expanded' : '')}>
-        {!mobile && (
+      <div className={'shell ' + (note ? 'note-frame' : side && !mobile ? 'expanded' : '')}>
+        {!mobile && !note && (
           <aside className="workspace-sidebar" inert={!side}>
             {!!frameTitle && side && (
               <a className="sidebar-brand" href={home}>
@@ -297,7 +316,7 @@ function App() {
             <Side d={d} hash={hash} project={!!project} />
           </aside>
         )}
-        {mobile && (
+        {mobile && !note && (
           <Dialog open={side} onOpenChange={toggle}>
             <DialogContent className="drawer" aria-describedby={undefined}>
               <DialogTitle>

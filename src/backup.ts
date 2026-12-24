@@ -51,7 +51,7 @@ export async function restoreArchive(file: File) {
     if (depth > 20 || visited.has(i.id)) problem('参照が循環しています。')
     if (!todo.has(i.id)) return
     visited.add(i.id)
-    for (const id of [i.project, i.parent, i.ref])
+    for (const id of [i.project, i.parent, i.ref, i.noteBoard])
       if (id) {
         if (!ids.has(id)) problem('バックアップに参照先がありません。')
         if (todo.has(id)) visit(todo.get(id)!, depth + 1)
@@ -64,6 +64,7 @@ export async function restoreArchive(file: File) {
       project: i.project && ids.get(i.project),
       parent: i.parent && ids.get(i.parent),
       ref: i.ref && ids.get(i.ref),
+      noteBoard: i.noteBoard && ids.get(i.noteBoard),
     })
   }
   for (const i of items) {
