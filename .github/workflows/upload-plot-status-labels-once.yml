@@ -1,0 +1,51 @@
+name: Upload Plot status labels once
+on:
+  push:
+    branches: [deploy/plot-status-symbols-20261224]
+permissions:
+  contents: read
+concurrency:
+  group: plot-one-time-deployment
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9812b35907f3fa4877bde3d58f4d233324548a89
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck && pnpm test && pnpm build
+      - name: Upload a new version of the existing Plot Worker
+        shell: bash
+        env:
+          PLOT_CONFIG: ${{ secrets.PLOT_STATUS_TEMP_CONFIG_20261224 }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PLOT_STATUS_TEMP_DEPLOY_20261224 }}
+          WRANGLER_LOG: warn
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          set -euo pipefail
+          trap 'rm -f .wrangler.plot-release.json' EXIT
+          test -n "$CLOUDFLARE_API_TOKEN"
+          export CLOUDFLARE_ACCOUNT_ID="$(python3 -c 'import os,json; print(json.loads(os.environ["PLOT_CONFIG"])["account_id"])')"
+          DB_ID="$(python3 -c 'import os,json; print(json.loads(os.environ["PLOT_CONFIG"])["database_id"])')"
+          echo "::add-mask::$CLOUDFLARE_ACCOUNT_ID"
+          echo "::add-mask::$DB_ID"
+          python3 - <<'PY'
+          import json, os, re
+          p=json.loads(os.environ["PLOT_CONFIG"])
+          assert re.fullmatch(r"[0-9a-f]{32}",p["account_id"])
+          assert re.fullmatch(r"[0-9a-f-]{36}",p["database_id"])
+          config={"name":"plot","account_id":p["account_id"],"main":"server/worker.ts","compatibility_date":"2026-08-01","keep_vars":True,"assets":{"directory":"dist","binding":"ASSETS","run_worker_first":True},"d1_databases":[{"binding":"DB","database_name":"plot","database_id":p["database_id"],"migrations_dir":"migrations"}]}
+          with open(".wrangler.plot-release.json","w") as f: json.dump(config,f)
+          PY
+          unset PLOT_CONFIG DB_ID
+          pnpm exec wrangler versions upload --config .wrangler.plot-release.json --keep-vars --tag plot-status-labels-9812b35-20261224 --message "Plot status labels (9812b35)"
