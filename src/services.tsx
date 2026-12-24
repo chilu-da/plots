@@ -1,20 +1,40 @@
-import { useEffect, useState } from 'react'
-import { ArrowSquareOut, CaretRight, GearSix, LinkBreak, NotePencil, Plus } from '@phosphor-icons/react'
+import { useEffect, useRef, useState } from 'react'
+import {
+  ArrowClockwise,
+  ArrowSquareOut,
+  CaretRight,
+  GearSix,
+  LinkBreak,
+  NotePencil,
+  Plus,
+} from '@phosphor-icons/react'
 import { services, uid, type Entry } from '../shared/model'
 import { match, type Remote } from '../shared/service'
 import type { Service, ServiceDetail } from '../shared/resources'
-import { api, type Data, session, isOwner, post, message, save } from './data'
+import { type Data, session, isOwner, post, message, save } from './data'
 import { available, Button, Form, date } from './ui'
 import { DetailPane } from './side-detail'
 import { providerIcons, ResourcePicker, settingsURL } from './resource-picker'
 import './resource-style.css'
+import { cached, clearRemoteCache, remoteRead } from './remote-cache'
+import { FigmaViewer } from './figma-viewer'
 
 const githubKinds = ['PR', 'Issue', 'ブランチ', 'コミット']
 const rowKey = (r: Remote) => r.id || r.sha || r.label
 function groupId(r: Remote) {
   return r.type === 'ブランチ' ? r.label : rowKey(r)
 }
-function ReadDetails({ i, row, deploys }: { i: Entry; row: Remote; deploys: Remote[] }) {
+function ReadDetails({
+  i,
+  row,
+  deploys,
+  onMerge,
+}: {
+  i: Entry
+  row: Remote
+  deploys: Remote[]
+  onMerge: (row: Remote) => void
+}) {
   const [data, set] = useState<ServiceDetail>(),
     [error, show] = useState('')
   const ref = groupId(row)
@@ -23,9 +43,9 @@ function ReadDetails({ i, row, deploys }: { i: Entry; row: Remote; deploys: Remo
     set(undefined)
     show('')
     if (i.provider === 'github')
-      api<ServiceDetail>(
+      remoteRead<ServiceDetail>(
         'services/' + i.id + '/detail?' + new URLSearchParams({ kind: row.type, ref }),
-        { signal: ctrl.signal },
+        {},
       )
         .then((x) => {
           if (!ctrl.signal.aborted) set(x)
@@ -65,7 +85,17 @@ function ReadDetails({ i, row, deploys }: { i: Entry; row: Remote; deploys: Remo
           </ul>
         </>
       )}
-      {row.checks && <p>{row.checks}</p>}
+      {(data?.checks || row.checks) && <p>{data?.checks || row.checks}</p>}
+      {data?.action === 'merge' && session.actions && data.sha && data.base && (
+        <Button
+          variant="secondary"
+          onClick={() =>
+            onMerge({ ...row, sha: data.sha, base: data.base, action: 'merge', checks: data.checks })
+          }
+        >
+          マージを確認
+        </Button>
+      )}
       {preview?.url && preview.state === 'success' && (
         <a className="underline" href={preview.url} target="_blank" rel="noreferrer">
           デプロイ先を開く <ArrowSquareOut />
@@ -86,32 +116,48 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
     .filter((i) => i.provider === 'pages' && i.id !== id)
     .map((i) => i.id)
     .join(',')
-  const [all, set] = useState<Remote[]>(),
+  const pathFor = (id: string) => 'services/' + id
+  const [loaded, set] = useState<{ id: string; rows: Remote[] }>(),
     [deploys, otherDeploy] = useState<Remote[]>([]),
     [error, show] = useState(''),
     [version, refresh] = useState(0)
+  const all =
+    id && remote ? (loaded?.id === id ? loaded.rows : cached<Remote[]>(pathFor(id))) : undefined
   const [action, ask] = useState<{ row: Remote; i: Entry; op: string }>(),
     [remove, unlink] = useState<Entry>()
   const [saved, note] = useState(''),
     [saving, submit] = useState(false)
+  const lastRefresh = useRef(0)
   const pending = d.pending.some((op) => op.data.id === id)
   useEffect(() => {
     const ctrl = new AbortController()
-    set(undefined)
     show('')
     note('')
     otherDeploy([])
-    if (!id || !remote || pending) return
+    if (
+      !id ||
+      !remote ||
+      pending ||
+      q.has('add') ||
+      (current?.provider === 'figma' &&
+        !current.target?.startsWith('https://www.figma.com/files/project/'))
+    )
+      return
+    const force = version !== lastRefresh.current
+    lastRefresh.current = version
     const read = (id: string) =>
-      api<Remote[]>('services/' + id, {
-        method: 'POST',
-        body: '{}',
-        headers: { 'Content-Type': 'application/json' },
-        signal: ctrl.signal,
-      })
+      remoteRead<Remote[]>(
+        pathFor(id),
+        {
+          method: 'POST',
+          body: '{}',
+          headers: { 'Content-Type': 'application/json' },
+        },
+        force,
+      )
     read(id)
       .then((rows) => {
-        if (!ctrl.signal.aborted) set(rows)
+        if (!ctrl.signal.aborted) set({ id, rows })
       })
       .catch((e) => {
         if (!ctrl.signal.aborted) show(message(e))
@@ -126,7 +172,7 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
         if (!ctrl.signal.aborted) otherDeploy(arr.flat())
       })
     return () => ctrl.abort()
-  }, [id, version, remote, depIds, pending, current?.provider])
+  }, [id, version, remote, depIds, pending, current?.provider, q.has('add')])
   if (q.has('add') && isOwner()) {
     const service = q.get('add') || ''
     return (
@@ -156,12 +202,8 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
         project: p.id,
         id: uid(),
         name: r.label.slice(0, 255),
-        shape: 'link',
-        url: r.url,
-        x: 32,
-        y: 32,
-        w: 232,
-        h: 130,
+        noteFormat: 'markdown',
+        noteContent: r.url,
       })
       note('メモに追加しました。')
     } catch (e) {
@@ -207,6 +249,11 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
           <>
             <div className="resource-heading">
               <h3>{current.name}</h3>
+              {remote && (
+                <Button variant="ghost" aria-label="連携先を更新" onClick={() => refresh((v) => v + 1)}>
+                  <ArrowClockwise />
+                </Button>
+              )}
               {isOwner() && (
                 <Button
                   variant="ghost"
@@ -232,36 +279,44 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
               )
             ) : (
               <>
-                {all && groups.length > 0 && (
-                  <nav aria-label="連携先の項目" className="resource-strip">
-                    {groups.map((g) => (
-                      <a key={g} aria-current={group === g ? 'page' : undefined} href={href(g)}>
-                        {g}
-                      </a>
-                    ))}
-                  </nav>
+                {current.provider === 'figma' ? (
+                  <FigmaViewer key={current.id} connection={current} rows={all} />
+                ) : (
+                  <>
+                    {all && groups.length > 0 && (
+                      <nav aria-label="連携先の項目" className="resource-strip">
+                        {groups.map((g) => (
+                          <a key={g} aria-current={group === g ? 'page' : undefined} href={href(g)}>
+                            {g}
+                          </a>
+                        ))}
+                      </nav>
+                    )}
+                    {!all && !error && <p role="status">連携先を読み込み中</p>}
+                    {all && !rows.length && <p>{group || '項目'}はありません。</p>}
+                    <ul className="resource-list">
+                      {rows.map((r) => (
+                        <li key={groupId(r)}>
+                          <a
+                            className="resource-choice"
+                            href={href(r.type, groupId(r))}
+                            aria-current={r === selected ? 'true' : undefined}
+                          >
+                            <span>
+                              <strong>{r.label.split('\n')[0]}</strong>
+                              <small>
+                                {[r.state, r.date && date(Date.parse(r.date))]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </small>
+                            </span>
+                            <CaretRight />
+                          </a>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
                 )}
-                {!all && !error && <p role="status">連携先を読み込み中</p>}
-                {all && !rows.length && <p>{group || '項目'}はありません。</p>}
-                <ul className="resource-list">
-                  {rows.map((r) => (
-                    <li key={groupId(r)}>
-                      <a
-                        className="resource-choice"
-                        href={href(r.type, groupId(r))}
-                        aria-current={r === selected ? 'true' : undefined}
-                      >
-                        <span>
-                          <strong>{r.label.split('\n')[0]}</strong>
-                          <small>
-                            {[r.state, r.date && date(Date.parse(r.date))].filter(Boolean).join(' · ')}
-                          </small>
-                        </span>
-                        <CaretRight />
-                      </a>
-                    </li>
-                  ))}
-                </ul>
               </>
             )}
           </>
@@ -273,14 +328,20 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
           </Button>
         )}
       </div>
-      {current && selected && (
+      {current && current.provider !== 'figma' && selected && (
         <DetailPane
           title={current.name}
           onClose={() => {
             location.hash = href(group)
           }}
         >
-          <ReadDetails i={current} row={selected} deploys={deploys} />
+          <ReadDetails
+            key={current.id + ':' + groupId(selected) + ':' + version}
+            i={current}
+            row={selected}
+            deploys={deploys}
+            onMerge={(row) => ask({ row, i: current, op: uid() })}
+          />
           {isOwner() && selected.url && (
             <Button variant="secondary" disabled={saving} onClick={() => void addNote(selected)}>
               <NotePencil />
@@ -288,9 +349,9 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
             </Button>
           )}
           {saved && <p role="status">{saved}</p>}
-          {selected.action && session.actions && (
+          {selected.action === 'retry' && session.actions && (
             <Button variant="secondary" onClick={() => ask({ row: selected, i: current, op: uid() })}>
-              {selected.action === 'merge' ? 'マージを確認' : '再デプロイを確認'}
+              再デプロイを確認
             </Button>
           )}
         </DetailPane>
@@ -327,6 +388,7 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
               checks: row.checks || '',
               confirmed: true,
             })
+            clearRemoteCache()
             refresh((v) => v + 1)
           }}
         >

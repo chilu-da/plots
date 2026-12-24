@@ -124,6 +124,18 @@ export async function commit(c: Context, { op, base, data }: Edit) {
       if (!project || project.kind !== 'project' || project.deleted)
         fail(422, 'プロジェクトを復元してください。')
     }
+    if (data.board) {
+      const board = await get(c, data.board)
+      if (
+        !board ||
+        board.deleted ||
+        board.kind !== 'note' ||
+        board.noteFormat !== 'board' ||
+        board.project !== data.project ||
+        board.id === data.id
+      )
+        fail(422, 'ボードを確認してください。')
+    }
     if (data.ref) {
       const ref = await get(c, data.ref)
       if (

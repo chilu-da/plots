@@ -55,7 +55,7 @@ export async function listResources(c: Context, name: string, cursor?: string): 
     Accept: 'application/json',
   }
   async function read(url: string) {
-    const res = await fetch(url, { headers, redirect: 'manual' })
+    const res = await fetch(url, { headers, redirect: 'manual', signal: AbortSignal.timeout(15000) })
     if (res.status === 429 || (res.status === 403 && res.headers.get('x-ratelimit-remaining') === '0'))
       fail(429, '連携先の利用上限に達しました。時間をおいて再試行してください。')
     if (!res.ok)
@@ -144,9 +144,9 @@ export async function listResources(c: Context, name: string, cursor?: string): 
       result_info?: { total_pages?: number; total_count?: number }
     }
     if (p === 'pages') {
-      // Pages accepts at most 10 projects per request. Retain up to 50 per Plot page.
+      // Pages accepts at most 10 projects per request. Return the first page immediately and let the caller paginate.
       const perPage = 10
-      for (let current = page; current < page + 5 && current <= 1000; current++) {
+      for (let current = page; current < page + 1 && current <= 1000; current++) {
         const data = (await (
           await read(base + '/pages/projects?per_page=' + perPage + '&page=' + current)
         ).json()) as CloudflareProjects

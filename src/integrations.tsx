@@ -13,6 +13,7 @@ import {
   WarningCircle,
 } from '@phosphor-icons/react'
 import { api, isOwner, message, post, session } from './data'
+import { clearRemoteCache } from './remote-cache'
 import { Button } from './ui'
 export const integrationNames = {
   github: 'GitHub',
@@ -191,6 +192,7 @@ export function IntegrationSettings({ only }: { only?: Provider }) {
         location.assign(response.url)
         return
       }
+      clearRemoteCache()
       await reload()
     })
   }
@@ -198,6 +200,7 @@ export function IntegrationSettings({ only }: { only?: Provider }) {
     if (!confirm(integrationNames[p.provider] + ' との接続を解除しますか？')) return
     void run(async () => {
       await post('integrations/' + p.provider, { action: 'disconnect' })
+      clearRemoteCache()
       await reload()
     })
   }

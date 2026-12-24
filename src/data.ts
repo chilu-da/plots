@@ -289,7 +289,7 @@ async function cycle(retry: boolean) {
           blocked.has(id) ||
           p.conflict ||
           (p.error && !retry) ||
-          [p.data.project, p.data.parent, p.data.ref].some((k) => k && blocked.has(k))
+          [p.data.project, p.data.parent, p.data.ref, p.data.board].some((k) => k && blocked.has(k))
         ) {
           blocked.add(id)
           continue

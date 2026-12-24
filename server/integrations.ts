@@ -361,6 +361,7 @@ async function complete(s: Context, p: Provider, url: URL) {
   })
   if (!response.refresh) fail(502, '更新用トークンを取得できませんでした。接続をやり直してください。')
   if (p === 'figma') {
+    await sql(s, 'DELETE FROM remote_cache WHERE workspace=?').run()
     await writeSecret(s, p, response)
     return
   }
