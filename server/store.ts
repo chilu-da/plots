@@ -13,6 +13,7 @@ export interface Database {
   }
 }
 export interface Storage {
+  chunkSize?: number
   offset(hash: string, size: number): Promise<number>
   write(
     hash: string,
@@ -20,7 +21,7 @@ export interface Storage {
     pos: number,
     chunk: Uint8Array,
   ): Promise<{ next: number; location?: string }>
-  read(location: string): Promise<Response>
+  read(location: string, pos?: number): Promise<Response>
 }
 export type Keys = IntegrationKeys & {
   WORKSPACE?: string

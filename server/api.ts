@@ -1,4 +1,4 @@
-import { enabled as gasEnabled, gasState, gasStorage, markGasEntry } from './gas.ts'
+import { enabled as gasEnabled, gasState, gasStorage, completeCacheSQL, markGasEntry } from './gas.ts'
 import { listResources, selectedDriveFile } from './resources.ts'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
@@ -138,7 +138,11 @@ export function api<E extends object>(auth: (req: Request, env: E) => Promise<Co
       !s.personal &&
       !s.local &&
       s.workspace === s.keys.WORKSPACE &&
-      (await sql(s, 'SELECT 1 FROM gas_cache WHERE workspace=? AND hash=?', c.req.param('hash')).first())
+      (await sql(
+        s,
+        'SELECT 1 FROM gas_cache WHERE workspace=? AND hash=? AND ' + completeCacheSQL,
+        c.req.param('hash'),
+      ).first())
     if (cached) s.storage = gasStorage(s)
     else if (info?.location.startsWith('gas:')) {
       if (!s.primaryOwner || s.personal || s.local || s.workspace !== s.keys.WORKSPACE)
@@ -146,12 +150,18 @@ export function api<E extends object>(auth: (req: Request, env: E) => Promise<Co
       s.storage = gasStorage(s)
     } else s.storage ??= await connectedDrive(s)
     if (!info || !s.storage) fail(404, 'ファイルを取得できません。')
-    const file = await s.storage.read(cached ? 'gas:' + c.req.param('hash') : info.location)
+    const pos =
+      s.storage.chunkSize && c.req.query('pos') !== undefined
+        ? z.coerce.number().int().min(0).max(maxBytes).parse(c.req.query('pos'))
+        : undefined
+    const file = await s.storage.read(cached ? 'gas:' + c.req.param('hash') : info.location, pos)
+    const next = file.headers.get('X-Plot-Chunk-Next')
     if (!file.ok || !file.body) fail(502, '保存先からファイルを取得できません。')
     return new Response(file.body, {
       headers: {
         'Content-Type': 'application/octet-stream',
-        'Content-Length': String(info.bytes),
+        'Content-Length': String(next !== null && pos !== undefined ? Number(next) - pos : info.bytes),
+        ...(next !== null ? { 'X-Plot-Chunk-Next': next } : {}),
         'Content-Disposition': 'attachment',
         'Content-Security-Policy': "default-src 'none'; sandbox",
         'X-Content-Type-Options': 'nosniff',
@@ -180,9 +190,18 @@ export function api<E extends object>(auth: (req: Request, env: E) => Promise<Co
       if (stored.bytes !== size) fail(409, 'ファイルのサイズが一致しません。')
       return c.json({ next: size, done: true })
     }
-    if (pos === -1) return c.json({ next: await s.storage.offset(hash, size), done: false })
+    if (pos === -1)
+      return c.json({
+        next: await s.storage.offset(hash, size),
+        done: false,
+        chunkSize: s.storage.chunkSize ?? CHUNK,
+      })
     const chunk = new Uint8Array(await c.req.arrayBuffer())
-    if (pos > size || chunk.length !== Math.min(CHUNK, size - pos) || (!chunk.length && size))
+    if (
+      pos > size ||
+      chunk.length !== Math.min(s.storage.chunkSize ?? CHUNK, size - pos) ||
+      (!chunk.length && size)
+    )
       fail(400, '転送サイズが一致しません。')
     const { next, location } = await s.storage.write(hash, size, pos, chunk)
     if (location && next === size)
