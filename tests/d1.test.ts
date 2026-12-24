@@ -65,4 +65,22 @@ test('D1 でマイグレーション、署名と対象の照合、所属の失�
   assert.deepEqual(await changes(c, 0), [saved])
   await db.prepare("DELETE FROM memberships WHERE workspace='test'").run()
   await assert.rejects(authenticate(req, env), { status: 403 })
+  const visitor = await new SignJWT({ email: 'visitor@example.org' })
+    .setSubject('visitor')
+    .setProtectedHeader({ kid: 'test', alg: 'RS256' })
+    .setIssuer('https://projects-test.cloudflareaccess.com')
+    .setAudience('projects')
+    .setExpirationTime('2m')
+    .sign(privateKey)
+  const visitorRequest = new Request(env.SITE_ORIGIN, {
+    headers: { 'Cf-Access-Jwt-Assertion': visitor },
+  })
+  const publicEnv = { ...env, PUBLIC_SIGNUP: 'yes', GITHUB_APP_PRIVATE_KEY: 'owner-only' }
+  const personal = await authenticate(visitorRequest, publicEnv)
+  assert.equal(personal.role, 'owner')
+  assert.notEqual(personal.workspace, env.WORKSPACE)
+  assert.equal(personal.keys.GITHUB_APP_PRIVATE_KEY, undefined)
+  assert.equal((await authenticate(visitorRequest, publicEnv)).workspace, personal.workspace)
+  assert.equal(await get(personal, item.id), null)
+  assert.equal((await changes(personal, 0)).length, 0)
 })

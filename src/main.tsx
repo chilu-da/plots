@@ -6,7 +6,6 @@ import {
   ClockCounterClockwise,
   Star,
   Trash,
-  GearSix,
   House,
   Folder,
   CloudWarning,
@@ -24,7 +23,7 @@ import { Files } from './files'
 import { Canvas } from './canvas'
 import { Connections } from './services'
 import { HeaderSearch } from './search'
-import { Login } from './account'
+import { AccountMenu, Login } from './account'
 import { Brand } from './brand'
 
 applyTheme()
@@ -225,11 +224,7 @@ function App() {
         </nav>
         <div className="tools gap-0 justify-end">
           <HeaderSearch d={d} key={hash} />
-          <Icon asChild label="設定">
-            <a href="#/settings">
-              <GearSix />
-            </a>
-          </Icon>
+          <AccountMenu route={hash} />
           {!!d.pending.length && !failure && (
             <a
               className="pending notice"

@@ -41,7 +41,7 @@ async function client(c: Context, item: Entry) {
   return async (path: string, method = 'GET', body?: unknown) => {
     const res = await fetch(base + path, {
       method,
-      redirect: 'error',
+      redirect: 'manual',
       headers: {
         'User-Agent': 'Plot',
         'Content-Type': 'application/json',

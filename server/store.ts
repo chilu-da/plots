@@ -35,6 +35,8 @@ export type Context = {
   workspace: string
   actor: string
   email?: string
+  authProvider?: 'github' | 'access' | 'google' | 'email'
+  personal?: boolean
   role: Session['role']
   storage?: Storage
   local?: boolean

@@ -265,3 +265,15 @@ test('Plot のロゴとファビコンがシステム・外観設定に連動す
   await expect(page.locator('.login-brand')).toHaveText('Plot')
   await expect(page.locator('.login-brand .plot-symbol-light')).toBeVisible()
 })
+
+test('アカウントメニューで名前を編集して保存できる', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('button', { name: 'アカウント', exact: true }).click()
+  await page.getByRole('link', { name: 'アカウント情報' }).click()
+  await button(page, '名前を編集').click()
+  await page.getByLabel('名前', { exact: true }).fill('Plot テスト')
+  await button(page, '保存').click()
+  await expect(page.getByText('Plot テスト', { exact: true })).toBeVisible()
+  await page.reload()
+  await expect(page.getByText('Plot テスト', { exact: true })).toBeVisible()
+})

@@ -842,15 +842,11 @@ header {
   border-radius: 12px;
 }
 .switch [data-slot='button'] {
-  width: auto;
-  padding-inline: 0.65rem;
   border-radius: 8px;
-  font-weight: 400;
 }
 .switch [aria-pressed='true'] {
   background: var(--muted);
   box-shadow: none;
-  font-weight: 600;
 }
 .switch [aria-pressed='true'] svg {
   color: var(--ring);
@@ -916,14 +912,6 @@ header {
     transform: translateY(-4px) scale(0.985);
   }
 }
-@media (max-width: 420px) {
-  .switch [data-slot='button'] {
-    padding-inline: 0.5rem;
-  }
-  .switch span {
-    display: none;
-  }
-}
 .login {
   min-height: 85dvh;
   max-width: 27rem;
@@ -973,4 +961,26 @@ header {
     width: 44px;
     height: 44px;
   }
+}
+
+.account-menu {
+  width: min(15rem, calc(100vw - 2rem));
+}
+.account-menu a,
+.account-menu button {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  width: 100%;
+  padding: 0 0.75rem;
+  border-radius: 8px;
+}
+.account-menu a:hover,
+.account-menu button:hover {
+  background: var(--muted);
+}
+.login-methods {
+  display: grid;
+  gap: 0.65rem;
+  width: 100%;
 }

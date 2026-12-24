@@ -27,6 +27,7 @@
     "dexie": "^4.4.7",
     "dexie-react-hooks": "^4.4.0",
     "fflate": "^0.8.4",
+    "firebase": "^12.19.0",
     "hono": "^4.13.28",
     "jose": "^6.3.1",
     "radix-ui": "^1.9.1",

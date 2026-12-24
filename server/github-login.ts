@@ -1,0 +1,217 @@
+import { Hono, type Context } from 'hono'
+import { getCookie, setCookie, deleteCookie } from 'hono/cookie'
+import { parse } from 'hono/utils/cookie'
+import { base64url, createRemoteJWKSet, jwtVerify } from 'jose'
+import { z } from 'zod'
+import type { Database } from './store.ts'
+
+export interface GitHubLoginEnv {
+  DB: Database
+  WORKSPACE?: string
+  SITE_ORIGIN?: string
+  GITHUB_LOGIN_CLIENT_ID?: string
+  GITHUB_LOGIN_CLIENT_SECRET?: string
+  GITHUB_OWNER_ID?: string
+  FIREBASE_API_KEY?: string
+  FIREBASE_PROJECT_ID?: string
+  FIREBASE_APP_ID?: string
+}
+
+export function firebaseConfig(env: GitHubLoginEnv) {
+  if (!env.FIREBASE_API_KEY || !env.FIREBASE_PROJECT_ID || !env.FIREBASE_APP_ID) return undefined
+  return {
+    apiKey: env.FIREBASE_API_KEY,
+    projectId: env.FIREBASE_PROJECT_ID,
+    authDomain: env.FIREBASE_PROJECT_ID + '.firebaseapp.com',
+    appId: env.FIREBASE_APP_ID,
+  }
+}
+const firebaseKeys = createRemoteJWKSet(
+  new URL('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com'),
+)
+const stateCookie = '__Host-plot-oauth'
+const sessionCookie = '__Host-plot-session'
+const cookieOptions = { secure: true, httpOnly: true, sameSite: 'Lax', path: '/' } as const
+const sessionAge = 8 * 60 * 60
+const tokenFormat = /^[A-Za-z0-9_-]{43}$/
+const random = () => base64url.encode(crypto.getRandomValues(new Uint8Array(32)))
+const hash = async (value: string) =>
+  base64url.encode(
+    new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))),
+  )
+const userSchema = z.object({ id: z.number().int().positive() })
+const emailsSchema = z.array(z.object({ email: z.email(), primary: z.boolean(), verified: z.boolean() }))
+
+export function githubLoginEnabled(env: GitHubLoginEnv) {
+  return !!(env.GITHUB_LOGIN_CLIENT_ID && env.GITHUB_LOGIN_CLIENT_SECRET && env.GITHUB_OWNER_ID)
+}
+
+export async function githubIdentity(req: Request, env: GitHubLoginEnv) {
+  const token = parse(req.headers.get('Cookie') ?? '', sessionCookie)[sessionCookie]
+  if (!env.WORKSPACE || !token || !tokenFormat.test(token)) return
+  return env.DB.prepare(
+    'SELECT subject, email FROM login_sessions WHERE workspace=? AND token=? AND expires>?',
+  )
+    .bind(env.WORKSPACE, await hash(token), Date.now())
+    .first<{ subject: string; email: string }>()
+}
+
+async function githubUser(accessToken: string) {
+  const headers = {
+    Authorization: 'Bearer ' + accessToken,
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'Plot',
+  }
+  const [user, emails] = await Promise.all([
+    fetch('https://api.github.com/user', { headers, redirect: 'manual' }),
+    fetch('https://api.github.com/user/emails', { headers, redirect: 'manual' }),
+  ])
+  if (!user.ok || !emails.ok) throw new Error('GitHub identity lookup failed')
+  const { id } = userSchema.parse(await user.json())
+  const email = emailsSchema
+    .parse(await emails.json())
+    .find((entry) => entry.primary && entry.verified)
+    ?.email.toLowerCase()
+  if (!email) throw new Error('GitHub account has no verified primary email')
+  return { subject: 'github:' + id, email }
+}
+
+async function setSession<E extends GitHubLoginEnv>(
+  c: Context<{ Bindings: E }>,
+  subject: string,
+  email: string,
+) {
+  const token = random()
+  const now = Date.now()
+  const previous = getCookie(c, sessionCookie)
+  await c.env.DB.prepare('DELETE FROM login_sessions WHERE expires<=? OR token=?')
+    .bind(now, previous && tokenFormat.test(previous) ? await hash(previous) : '')
+    .run()
+  await c.env.DB.prepare('INSERT INTO login_sessions VALUES (?,?,?,?,?)')
+    .bind(await hash(token), c.env.WORKSPACE!, subject, email, now + sessionAge * 1000)
+    .run()
+  setCookie(c, sessionCookie, token, { ...cookieOptions, maxAge: sessionAge })
+}
+export function githubLoginRoutes<E extends GitHubLoginEnv>(
+  authorize: (env: E, subject: string, email: string) => Promise<unknown>,
+) {
+  const app = new Hono<{ Bindings: E }>()
+  app.use('/auth/*', async (c, next) => {
+    c.header('Cache-Control', 'no-store')
+    c.header('Referrer-Policy', 'no-referrer')
+    await next()
+  })
+  app.get('/auth/github/start', async (c) => {
+    if (
+      !c.env.WORKSPACE ||
+      !githubLoginEnabled(c.env) ||
+      c.env.SITE_ORIGIN !== new URL(c.req.url).origin
+    )
+      return c.redirect('/#login')
+    const state = random()
+    const verifier = random()
+    setCookie(c, stateCookie, state + '.' + verifier, { ...cookieOptions, maxAge: 600 })
+    const params = new URLSearchParams({
+      client_id: c.env.GITHUB_LOGIN_CLIENT_ID!,
+      redirect_uri: c.env.SITE_ORIGIN + '/auth/github/callback',
+      scope: 'user:email',
+      state,
+      code_challenge: await hash(verifier),
+      code_challenge_method: 'S256',
+      allow_signup: 'false',
+    })
+    return c.redirect('https://github.com/login/oauth/authorize?' + params)
+  })
+  app.get('/auth/github/callback', async (c) => {
+    if (
+      !c.env.WORKSPACE ||
+      !githubLoginEnabled(c.env) ||
+      c.env.SITE_ORIGIN !== new URL(c.req.url).origin
+    )
+      return c.redirect('/#login')
+    const [state, verifier] = (getCookie(c, stateCookie) ?? '').split('.')
+    deleteCookie(c, stateCookie, cookieOptions)
+    const code = c.req.query('code')
+    if (
+      !tokenFormat.test(state) ||
+      state !== c.req.query('state') ||
+      !tokenFormat.test(verifier) ||
+      !code
+    )
+      return c.redirect('/#login')
+    try {
+      const response = await fetch('https://github.com/login/oauth/access_token', {
+        method: 'POST',
+        redirect: 'manual',
+        headers: { Accept: 'application/json' },
+        body: new URLSearchParams({
+          client_id: c.env.GITHUB_LOGIN_CLIENT_ID!,
+          client_secret: c.env.GITHUB_LOGIN_CLIENT_SECRET!,
+          code,
+          code_verifier: verifier,
+          redirect_uri: c.env.SITE_ORIGIN + '/auth/github/callback',
+        }),
+      })
+      if (!response.ok) return c.redirect('/#login')
+      const { access_token } = z.object({ access_token: z.string().min(1) }).parse(await response.json())
+      const { subject, email } = await githubUser(access_token)
+      await authorize(c.env, subject, email)
+      await setSession(c, subject, email)
+      return c.redirect('/')
+    } catch {
+      return c.redirect('/#login')
+    }
+  })
+  app.post('/auth/firebase/session', async (c) => {
+    const config = firebaseConfig(c.env)
+    if (
+      !config ||
+      !c.env.WORKSPACE ||
+      c.req.header('origin') !== c.env.SITE_ORIGIN ||
+      new URL(c.req.url).origin !== c.env.SITE_ORIGIN
+    )
+      return c.json({ error: '送信元または認証の設定を確認してください。' }, 403)
+    if (Number(c.req.header('content-length') || 0) > 12000) return c.body(null, 413)
+    try {
+      const input = await c.req.text()
+      if (input.length > 12000) return c.body(null, 413)
+      const { token } = z.object({ token: z.string().max(10000) }).parse(JSON.parse(input))
+      const { payload } = await jwtVerify(token, firebaseKeys, {
+        algorithms: ['RS256'],
+        issuer: 'https://securetoken.google.com/' + config.projectId,
+        audience: config.projectId,
+        requiredClaims: ['sub', 'iat', 'exp'],
+      })
+      const identity = z
+        .object({
+          email: z.email(),
+          email_verified: z.literal(true),
+          sub: z.string().min(1).max(128),
+          firebase: z.object({ sign_in_provider: z.enum(['google.com', 'password']) }),
+        })
+        .parse(payload)
+      const subject =
+        (identity.firebase.sign_in_provider === 'google.com' ? 'google:' : 'email:') + identity.sub
+      const email = identity.email.toLowerCase()
+      await authorize(c.env, subject, email)
+      await setSession(c, subject, email)
+      return c.json({ ok: true })
+    } catch {
+      return c.json({ error: '本人確認済みのアカウントでログインしてください。' }, 401)
+    }
+  })
+  app.post('/auth/logout', async (c) => {
+    if (c.req.header('origin') !== c.env.SITE_ORIGIN || new URL(c.req.url).origin !== c.env.SITE_ORIGIN)
+      return c.text('送信元が一致しません。', 403)
+    const token = getCookie(c, sessionCookie)
+    if (!token && !githubLoginEnabled(c.env) && !firebaseConfig(c.env))
+      return c.redirect('/cdn-cgi/access/logout', 303)
+    if (token && tokenFormat.test(token))
+      await c.env.DB.prepare('DELETE FROM login_sessions WHERE token=?')
+        .bind(await hash(token))
+        .run()
+    deleteCookie(c, sessionCookie, cookieOptions)
+    return c.redirect('/#signed-out', 303)
+  })
+  return app
+}

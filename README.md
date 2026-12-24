@@ -64,4 +64,4 @@ pnpm check は型検査、Node テスト、ビルド、Playwright を実行す�
 
 ## クラウド利用前に
 
-[構成とテスト方針](docs/design.md) および [認証・無料枠・連携の設定と未対応範囲](docs/cloud.md) を参照。公開環境は [Plot](https://projects.ogtmchiluda.workers.dev/) から開く。アクセスは招待制。ローカルのデータを自動的に外部へ移行する処理はない。
+[構成とテスト方針](docs/design.md) および [認証・無料枠・連携の設定と未対応範囲](docs/cloud.md) を参照。公開環境は [Plot](https://plot.chilu.workers.dev/) から開く。認証済みの新規ユーザーには専用のワークスペースが作られる。ローカルのデータを自動的に外部へ移行する処理はない。

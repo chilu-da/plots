@@ -62,11 +62,9 @@ export function Projects({ d, notes = false }: { d: Data; notes?: boolean }) {
         <div className="switch ml-auto" role="group" aria-label="表示形式">
           <Icon label="リスト表示" aria-pressed={view === 'rows'} onClick={() => change('rows')}>
             <Rows />
-            <span>リスト</span>
           </Icon>
           <Icon label="グリッド表示" aria-pressed={view === 'grid'} onClick={() => change('grid')}>
             <SquaresFour />
-            <span>グリッド</span>
           </Icon>
         </div>
       </div>
