@@ -212,3 +212,44 @@ test('Drive の空き容量不足で送信を止め、転送セッションを�
   assert.equal(raw.prepare('SELECT count(*) n FROM uploads').get()?.n, 0)
   assert.equal(drive(ctx, { ...cfg, DRIVE_TIER: 'scaled' }), undefined)
 })
+
+test('GitHub リポジトリ名の変更を同一 API ホスト内で追跡する', async (t) => {
+  const { ctx } = setup(t)
+  const p = project()
+  await commit(ctx, edit(p))
+  const repo: Item = {
+    kind: 'connection',
+    id: uid(),
+    name: '旧リポジトリ',
+    project: p.id,
+    provider: 'github',
+    target: 'org/old-name',
+  }
+  await commit(ctx, edit(repo))
+  ctx.keys = { GITHUB_TOKEN: 'test-only' }
+  const original = globalThis.fetch
+  t.after(() => {
+    globalThis.fetch = original
+  })
+  let redirected = 0
+  let unsafe = false
+  globalThis.fetch = async (input) => {
+    const url = new URL(String(input))
+    assert.equal(url.origin, 'https://api.github.com')
+    if (url.pathname.startsWith('/repos/org/old-name/')) {
+      const destination = url.toString().replace('/repos/org/old-name/', '/repositories/456/')
+      return new Response(null, {
+        status: 301,
+        headers: { Location: unsafe ? 'https://external.invalid/' : destination },
+      })
+    }
+    assert.ok(url.pathname.startsWith('/repositories/456/'))
+    redirected++
+    return Response.json([])
+  }
+  assert.deepEqual(await inspect(ctx, repo.id), [])
+  assert.equal(redirected, 4)
+  unsafe = true
+  await assert.rejects(inspect(ctx, repo.id), { status: 502 })
+  assert.equal(redirected, 4)
+})

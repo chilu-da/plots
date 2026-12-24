@@ -39,7 +39,7 @@ async function client(c: Context, item: Entry) {
           (p === 'pages' ? '/pages/projects/' : '/workers/scripts/') +
           t
   return async (path: string, method = 'GET', body?: unknown) => {
-    const res = await fetch(base + path, {
+    const options: RequestInit = {
       method,
       redirect: 'manual',
       headers: {
@@ -50,7 +50,22 @@ async function client(c: Context, item: Entry) {
           : { Authorization: 'Bearer ' + key }),
       },
       body: body ? JSON.stringify(body) : undefined,
-    })
+    }
+    let res = await fetch(base + path, options)
+    if (p === 'github' && method === 'GET' && [301, 302, 307, 308].includes(res.status)) {
+      const location = res.headers.get('Location')
+      if (location) {
+        const redirect = new URL(location, base)
+        if (
+          redirect.origin === 'https://api.github.com' &&
+          !redirect.username &&
+          !redirect.password &&
+          /^\/(repositories\/\d+|repos\/[^/]+\/[^/]+)\//.test(redirect.pathname)
+        ) {
+          res = await fetch(redirect, options)
+        }
+      }
+    }
     if (res.status === 429 || (res.headers.get('x-ratelimit-remaining') === '0' && !res.ok))
       fail(429, 'API の利用上限に達しました。制限の解除後に再試行してください。')
     if (!res.ok)

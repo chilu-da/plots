@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie'
 import { parse } from 'hono/utils/cookie'
 import { base64url, createRemoteJWKSet, jwtVerify } from 'jose'
@@ -162,6 +163,7 @@ export function githubLoginRoutes<E extends GitHubLoginEnv>(
       return c.redirect('/#login')
     }
   })
+  app.use('/auth/firebase/session', bodyLimit({ maxSize: 12000 }))
   app.post('/auth/firebase/session', async (c) => {
     const config = firebaseConfig(c.env)
     if (
@@ -171,7 +173,6 @@ export function githubLoginRoutes<E extends GitHubLoginEnv>(
       new URL(c.req.url).origin !== c.env.SITE_ORIGIN
     )
       return c.json({ error: '送信元または認証の設定を確認してください。' }, 403)
-    if (Number(c.req.header('content-length') || 0) > 12000) return c.body(null, 413)
     try {
       const input = await c.req.text()
       if (input.length > 12000) return c.body(null, 413)
