@@ -1,0 +1,31 @@
+name: Deploy Plot
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: plot-production
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck && pnpm test && pnpm build
+      - name: Deploy existing Worker without changing secrets or D1
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PLOT_TEMP_DEPLOY_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: e8e79c1a939bb7254e5f5f210626ddef
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN"
+          cat > wrangler.production.json <<'JSON'
+          {"name":"plot","account_id":"e8e79c1a939bb7254e5f5f210626ddef","main":"server/worker.ts","compatibility_date":"2026-08-01","workers_dev":true,"preview_urls":false,"assets":{"directory":"dist","binding":"ASSETS","run_worker_first":true},"d1_databases":[{"binding":"DB","database_name":"plot","database_id":"aabb1afb-b9c9-4f17-8d5c-19848d0c87d2","migrations_dir":"migrations"}]}
+          JSON
+          pnpm exec wrangler deploy --config wrangler.production.json --keep-vars --message "Plot production ${GITHUB_SHA}"
