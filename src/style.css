@@ -1531,3 +1531,88 @@ main[data-area] .bar {
     padding-bottom: max(1.5rem, env(safe-area-inset-bottom));
   }
 }
+
+/* Every workspace screen uses the same viewport shell as chat. */
+html:has(#root > .app-header),
+body:has(#root > .app-header) {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+#root:has(> .app-header) {
+  position: fixed;
+  inset-inline: 0;
+  top: var(--app-viewport-top, 0px);
+  height: var(--app-viewport-height, 100dvh);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+#root > .app-header {
+  flex: 0 0 auto;
+}
+#root:has(> .app-header) > .shell {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+#root > .shell > main {
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
+}
+#root > .shell > main[data-area='chat'] {
+  overflow: hidden;
+  scrollbar-gutter: auto;
+}
+.app-header[data-frame='project-settings'],
+.app-header[data-frame='note'] {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.app-header[data-frame='project-settings'] {
+  padding-bottom: 0.85rem;
+}
+.project-settings-form {
+  max-width: 42rem;
+  margin-inline: auto;
+}
+.project-menu [role='menuitem'],
+.project-menu [role='menuitem'] svg,
+.project-menu .project-menu-danger,
+.project-menu-trigger .project-menu-caret {
+  color: var(--foreground);
+}
+.project-menu [role='menuitem'][data-area] svg {
+  color: var(--foreground);
+}
+.app-header[data-frame='workspace'] {
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding-bottom: 0.85rem;
+}
+.trash-tabs {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  margin-bottom: 0.75rem;
+  padding: 3px 2px;
+}
+.trash-tabs [role='tab'] {
+  flex: 0 0 auto;
+  min-height: 44px;
+  white-space: nowrap;
+  padding-inline: 0.85rem;
+  border-radius: var(--radius-control);
+  color: var(--muted-foreground);
+}
+.trash-tabs [role='tab'][aria-selected='true'] {
+  background: var(--muted);
+  color: var(--foreground);
+  font-weight: 550;
+}

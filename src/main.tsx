@@ -1,13 +1,6 @@
 import { createRoot } from 'react-dom/client'
-import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react'
 import {
-  SidebarSimple,
-  Tray,
-  ClockCounterClockwise,
-  Star,
-  Trash,
-  House,
-  Folder,
   FileText,
   CheckSquare,
   NotePencil,
@@ -31,23 +24,21 @@ import {
   syncState,
   type Data,
   isOwner,
+  editable,
   setSharedData,
 } from './data'
 import { Settings, applyTheme, sections as settingsSections } from './settings'
-import { Button, Empty, Heading, Icon, link, available } from './ui'
-import { Dialog, DialogContent, DialogTitle } from './components/ui/dialog'
+import { Button, Empty, Heading, Icon, Editor, available } from './ui'
 import { Collection, Overview, Projects, Tasks, sections } from './lists'
 import { Files } from './files'
 import { Canvas } from './canvas'
 import { Notes } from './notes'
-import { ProjectMark } from './project-appearance'
-import { ProjectMenu } from './project-menu'
+import { ProjectMenu, WorkspaceMenu } from './project-menu'
 const NoteEditor = lazy(() => import('./note-editor').then((m) => ({ default: m.NoteEditor })))
 import { Connections } from './services'
 import { integrationNames } from './integrations'
 import { HeaderSearch } from './search'
 import { AccountMenu, Login } from './account'
-import { Brand } from './brand'
 import {
   ProjectCollaboration,
   JoinedProjects,
@@ -59,11 +50,10 @@ import {
   type State,
 } from './collaboration'
 
-import { projectHref, scopedPath, sharedRoute } from './shared-route'
+import { projectHref, scopedPath, sharedRoute, projectSettingsBackHref } from './shared-route'
 
 applyTheme()
 const nav = { projects: 'プロジェクト', files: 'ファイル', tasks: 'タスク', notes: 'メモ' }
-const navIcons = { projects: Folder, files: FileText, tasks: CheckSquare, notes: NotePencil }
 const tabs = {
   files: 'ファイル',
   tasks: 'タスク',
@@ -78,66 +68,26 @@ const tabIcons = {
   connections: Plugs,
   chat: ChatCircle,
 }
-const home = '#/projects'
-const pages = [
-  ['projects', 'ホーム', House],
-  ['inbox', '受信箱', Tray],
-  ['star', 'スター', Star],
-  ['settings/audit', '変更履歴', ClockCounterClockwise],
-  ['trash', 'ゴミ箱', Trash],
-] as const
-function Side({ d, hash, project }: { d: Data; hash: string; project: boolean }) {
+function FrameNav({ d, project, path }: { d: Data; project: string; path: string }) {
+  const [, , , tab = 'overview'] = path.split('/')
+  const links = Object.entries(tabs)
   return (
-    <nav className="side" aria-label="サブメニュー">
-      {pages
-        .filter(([path]) => isOwner() || path !== 'settings/audit')
-        .map(([path, title, I]) => (
-          <a
-            key={path}
-            href={'#/' + path}
-            aria-label={project && path === 'projects' ? 'プロジェクト一覧に戻る' : undefined}
-            aria-current={
-              hash === '/' + path || (path === 'projects' && hash === '/') ? 'page' : undefined
-            }
-          >
-            <I size={21} />
-            {title}
-          </a>
-        ))}
-      {available(d)
-        .filter((i) => i.kind === 'project' && i.star)
-        .map((i) => (
-          <a className="starlink" key={i.id} href={link(i)}>
-            <ProjectMark item={i} size={19} />
-            {i.name}
-          </a>
-        ))}
-    </nav>
-  )
-}
-function FrameNav({ d, project, path }: { d: Data; project?: string; path: string }) {
-  const [, area, , tab = 'overview'] = path.split('/')
-  const links = project ? Object.entries(tabs) : Object.entries(nav)
-  return (
-    <nav className="topnav" aria-label={project ? 'プロジェクト内' : 'メイン'}>
+    <nav className="topnav" aria-label="プロジェクト内">
       {links.map(([key, label]) => {
         if (
-          project &&
           key === 'connections' &&
           !isOwner() &&
           !available(d).some((i) => i.kind === 'connection' && i.project === project)
         )
           return null
-        const Mark = project
-          ? tabIcons[key as keyof typeof tabIcons]
-          : navIcons[key as keyof typeof navIcons]
-        const active = project ? tab === key : (area || 'projects') === key
+        const Mark = tabIcons[key as keyof typeof tabIcons]
+        const active = tab === key
         return (
           <a
             key={key}
             data-area={key}
             aria-current={active ? 'page' : undefined}
-            href={project ? projectHref(project, '/' + key) : '#/' + key}
+            href={projectHref(project, '/' + key)}
           >
             <Mark size={18} aria-hidden="true" />
             {label}
@@ -161,6 +111,24 @@ function Page({ d, hash, shared }: { d: Data; hash: string; shared?: SharedFrame
       </Empty>
     )
   if (area === 'settings') return <Settings d={d} section={id} />
+  if (p && tab === 'settings') {
+    const back = projectSettingsBackHref(p.id, hash)
+    return editable() ? (
+      <Editor
+        item={p}
+        d={d}
+        title="プロジェクト設定"
+        inline
+        close={() => {
+          location.hash = back
+        }}
+      />
+    ) : (
+      <Empty>
+        閲覧専用です。<a href={back}>プロジェクトに戻る</a>
+      </Empty>
+    )
+  }
   if (Object.hasOwn(sections, area) || (shared && tab === 'search'))
     return (
       <Collection
@@ -253,7 +221,6 @@ function frameKey(hash: string) {
   if (/^\/p\/[^/]+\/connections$/.test(path)) return path
   return path + (params.size ? '?' + params.toString() : '')
 }
-const narrow = matchMedia('(max-width: 820px)')
 function WorkspaceApp() {
   const d = useData()
   useSyncExternalStore(watch, () => syncState.counter)
@@ -272,20 +239,32 @@ function SharedApp({ access }: { access: string }) {
   )
 }
 function App({ d, shared }: { d?: Data; shared?: SharedFrame }) {
-  const [rawHash, set] = useState(current),
-    [mobile, resize] = useState(narrow.matches),
-    [side, toggle] = useState(false)
+  const [rawHash, set] = useState(current)
   const [error, flash] = useState('')
   const hash = shared ? scopedPath(rawHash, shared.state.project.id) : rawHash
+  useLayoutEffect(() => {
+    const root = document.getElementById('root')
+    const viewport = window.visualViewport
+    const resize = () => {
+      root?.style.setProperty('--app-viewport-height', (viewport?.height ?? window.innerHeight) + 'px')
+      root?.style.setProperty('--app-viewport-top', (viewport?.offsetTop ?? 0) + 'px')
+    }
+    resize()
+    window.addEventListener('resize', resize)
+    viewport?.addEventListener('resize', resize)
+    viewport?.addEventListener('scroll', resize)
+    return () => {
+      window.removeEventListener('resize', resize)
+      viewport?.removeEventListener('resize', resize)
+      viewport?.removeEventListener('scroll', resize)
+      root?.style.removeProperty('--app-viewport-height')
+      root?.style.removeProperty('--app-viewport-top')
+    }
+  }, [])
   useEffect(() => {
     const change = () => {
       set(current())
-      if (narrow.matches) toggle(false)
       flash('')
-    }
-    const update = () => {
-      resize(narrow.matches)
-      toggle(false)
     }
     const reject = (e: PromiseRejectionEvent) => {
       flash(message(e.reason))
@@ -294,18 +273,17 @@ function App({ d, shared }: { d?: Data; shared?: SharedFrame }) {
     window.addEventListener('unhandledrejection', reject)
     window.addEventListener('hashchange', change)
     window.addEventListener('projects:navigate', change)
-    narrow.addEventListener('change', update)
     return () => {
       window.removeEventListener('hashchange', change)
       window.removeEventListener('projects:navigate', change)
-      narrow.removeEventListener('change', update)
       window.removeEventListener('unhandledrejection', reject)
     }
   }, [])
   useEffect(() => {
     if (!d) return
+    const scroll = document.querySelector<HTMLElement>('main')
     const id = requestAnimationFrame(() => {
-      window.scrollTo(0, Number(sessionStorage.getItem('scroll:' + rawHash) || 0))
+      scroll?.scrollTo(0, Number(sessionStorage.getItem('scroll:' + rawHash) || 0))
       if (hash === '/search') document.querySelector<HTMLInputElement>('main input')?.focus()
       if (hash.includes('?select=') && !hash.includes('preview='))
         document.querySelector('main [data-selected=true]')?.scrollIntoView({ block: 'center' })
@@ -315,11 +293,11 @@ function App({ d, shared }: { d?: Data; shared?: SharedFrame }) {
         if (nav && active) nav.scrollLeft = active.offsetLeft - nav.offsetLeft - 12
       }
     })
-    const record = () => sessionStorage.setItem('scroll:' + rawHash, String(window.scrollY))
-    window.addEventListener('scroll', record)
+    const record = () => sessionStorage.setItem('scroll:' + rawHash, String(scroll?.scrollTop || 0))
+    scroll?.addEventListener('scroll', record)
     return () => {
       cancelAnimationFrame(id)
-      window.removeEventListener('scroll', record)
+      scroll?.removeEventListener('scroll', record)
     }
   }, [hash, !!d])
   if (!d) return <Empty>読み込み中</Empty>
@@ -333,19 +311,29 @@ function App({ d, shared }: { d?: Data; shared?: SharedFrame }) {
     ? available(d).find((i) => i.kind === 'note' && i.project === id && i.id === (sub || selectedNote))
     : undefined
   const settings = here === 'settings'
+  const projectSettings = !!project && child === 'settings'
   const providerTitle = ['connections', 'storage'].includes(id)
     ? integrationNames[child as keyof typeof integrationNames]
     : undefined
-  const frameTitle =
-    (noteFrame
-      ? note?.noteFormat
-        ? note.name
-        : sub === 'legacy' || selectedNote
-          ? '既存ボード'
-          : 'メモ'
-      : project?.name) ??
-    (settings ? providerTitle || settingsSections[id as keyof typeof settingsSections] || '設定' : '')
-  const frame = noteFrame ? 'note' : project ? 'project' : settings ? 'settings' : 'workspace'
+  const frameTitle = projectSettings
+    ? 'プロジェクト設定'
+    : ((noteFrame
+        ? note?.noteFormat
+          ? note.name
+          : sub === 'legacy' || selectedNote
+            ? '既存ボード'
+            : 'メモ'
+        : project?.name) ??
+      (settings ? providerTitle || settingsSections[id as keyof typeof settingsSections] || '設定' : ''))
+  const frame = noteFrame
+    ? 'note'
+    : projectSettings
+      ? 'project-settings'
+      : project
+        ? 'project'
+        : settings
+          ? 'settings'
+          : 'workspace'
   const tabKey = project ? child || 'overview' : settings ? id || 'overview' : here || 'projects'
   const failure = syncState.error || d.pending.find((i) => i.error)?.error
   return (
@@ -364,33 +352,31 @@ function App({ d, shared }: { d?: Data; shared?: SharedFrame }) {
             >
               <CaretLeft size={22} />
             </Icon>
-          ) : (
+          ) : projectSettings ? (
             <Icon
-              label={side ? 'サイドバーを閉じる' : 'サイドバーを開く'}
-              aria-expanded={side}
-              onClick={() => toggle(!side)}
+              label="プロジェクトに戻る"
+              onClick={() => {
+                location.hash = projectSettingsBackHref(id, hash)
+              }}
             >
-              <SidebarSimple size={22} />
+              <CaretLeft size={22} />
             </Icon>
-          )}
-          {project && !noteFrame ? (
-            <ProjectMenu key={hash} project={project} d={d} tab={tabKey} />
-          ) : frameTitle ? (
+          ) : null}
+          {project && !noteFrame && !projectSettings ? (
+            <ProjectMenu key={hash} project={project} tab={tabKey} path={hash} />
+          ) : noteFrame || projectSettings ? (
             <h1 className="frame-title" title={frameTitle}>
               <span className="project-name-text">{frameTitle}</span>
             </h1>
           ) : (
-            side &&
-            !mobile && (
-              <a href={home}>
-                <Brand />
-              </a>
-            )
+            <WorkspaceMenu key={hash} title={frameTitle} path={path} />
           )}
         </div>
-        {!settings && !noteFrame && <FrameNav d={d} project={project?.id} path={path} />}
+        {project && !noteFrame && !projectSettings && (
+          <FrameNav d={d} project={project.id} path={path} />
+        )}
         <div className="tools gap-0 justify-end">
-          {!noteFrame && <HeaderSearch d={d} key={hash} />}
+          {!noteFrame && !projectSettings && <HeaderSearch d={d} key={hash} />}
           {!shared || shared.state.signedIn ? (
             <AccountMenu route={rawHash} />
           ) : (
@@ -410,29 +396,7 @@ function App({ d, shared }: { d?: Data; shared?: SharedFrame }) {
           )}
         </div>
       </header>
-      <div className={'shell ' + (side && !mobile && !noteFrame ? 'expanded' : '')}>
-        {!mobile && !noteFrame && (
-          <aside className="workspace-sidebar" inert={!side}>
-            {!!frameTitle && side && (
-              <a className="sidebar-brand" href={home}>
-                <Brand />
-              </a>
-            )}
-            <Side d={d} hash={hash} project={!!project} />
-          </aside>
-        )}
-        {mobile && !noteFrame && (
-          <Dialog open={side} onOpenChange={toggle}>
-            <DialogContent className="drawer" aria-describedby={undefined}>
-              <DialogTitle>
-                <Brand />
-              </DialogTitle>
-              <div onClick={() => toggle(false)}>
-                <Side d={d} hash={hash} project={!!project} />
-              </div>
-            </DialogContent>
-          </Dialog>
-        )}
+      <div className="shell">
         <main tabIndex={-1} data-frame={frame} data-area={tabKey}>
           {(session.role === 'viewer' || (shared && shared.state.role === 'viewer')) && (
             <small>閲覧専用</small>

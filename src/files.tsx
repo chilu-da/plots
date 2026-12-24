@@ -308,9 +308,15 @@ export function Files({
       params.set('preview', id)
       const dest = path + '?' + params.toString()
       if (dest === location.hash) return
-      sessionStorage.setItem('scroll:' + location.hash.slice(1), String(window.scrollY))
+      sessionStorage.setItem(
+        'scroll:' + location.hash.slice(1),
+        String(document.querySelector('main')?.scrollTop || 0),
+      )
       if ((document.querySelector('main')?.clientWidth ?? 0) > 880)
-        sessionStorage.setItem('scroll:' + dest.slice(1), String(window.scrollY))
+        sessionStorage.setItem(
+          'scroll:' + dest.slice(1),
+          String(document.querySelector('main')?.scrollTop || 0),
+        )
       if (previewId) history.replaceState(history.state, '', dest)
       else history.pushState({ plotFilePreview: true }, '', dest)
     } else if (history.state?.plotFilePreview) {

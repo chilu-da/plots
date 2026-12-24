@@ -246,7 +246,7 @@ test('共有先では通常のプロジェクト画面とURLを使い、閲覧�
   await expect(page.locator('header.app-header').getByRole('link', { name: 'ホーム' })).toHaveCount(0)
   await page.getByRole('banner').locator('.project-menu-trigger').click()
   const menu = page.getByRole('menu', { name: 'プロジェクトメニュー' })
-  await expect(menu.getByRole('menuitem')).toHaveText(['概要', 'メンバー'])
+  await expect(menu.getByRole('menuitem')).toHaveText(['ホーム', '概要', 'メンバー'])
   await menu.getByRole('menuitem', { name: 'メンバー' }).click()
   await expect(page).toHaveURL(new RegExp('/share/' + token + '/members'))
   await openProjectMenuItem(page, '概要')

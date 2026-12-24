@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Tabs } from 'radix-ui'
 import { ArrowUpRight, CheckCircle, Circle, Rows, SquaresFour, Trash } from '@phosphor-icons/react'
 import {
   Actions,
@@ -260,6 +261,15 @@ export function Results({ rows, d }: { rows: Entry[]; d: Data }) {
   )
 }
 export const sections = { search: '横断検索', inbox: '受信箱', star: 'スター', trash: 'ゴミ箱' }
+const trashCategories = [
+  ['all', 'すべて'],
+  ['project', 'プロジェクト'],
+  ['file', 'ファイル'],
+  ['folder', 'フォルダ'],
+  ['task', 'タスク'],
+  ['note', 'メモ'],
+  ['connection', '連携先'],
+] as const
 export function Collection({
   d,
   which,
@@ -270,6 +280,7 @@ export function Collection({
   query?: string
 }) {
   const [q, set] = useState(query)
+  const [category, setCategory] = useState<string>('all')
   const [picked, pick] = useState<string[]>([])
   const [confirming, confirmPurge] = useState<Entry[]>([])
   const trash = which === 'trash'
@@ -288,13 +299,10 @@ export function Collection({
               ? i.star
               : true,
         )
-  ).filter((i) => matches(i, q))
+  ).filter((i) => matches(i, q) && (!trash || category === 'all' || i.kind === category))
   const chosen = rows.filter((i) => picked.includes(i.id))
-  return (
+  const content = (
     <>
-      <Heading title={sections[which]}>
-        {which === 'inbox' && <Create d={d} kind="task" label="タスクを追加" />}
-      </Heading>
       {which !== 'search' && (
         <div className="bar">
           <Search
@@ -359,7 +367,9 @@ export function Collection({
           <Results rows={rows} d={d} />
         )
       ) : (
-        <Empty>{q ? '条件に合う項目はありません' : '項目はありません'}</Empty>
+        <Empty>
+          {q || (trash && category !== 'all') ? '条件に合う項目はありません' : '項目はありません'}
+        </Empty>
       )}
       {confirming.length > 0 && (
         <Form
@@ -378,6 +388,33 @@ export function Collection({
         >
           <p>配下の項目や参照カードも削除されます。元に戻すことはできません。</p>
         </Form>
+      )}
+    </>
+  )
+  return (
+    <>
+      <Heading title={sections[which]}>
+        {which === 'inbox' && <Create d={d} kind="task" label="タスクを追加" />}
+      </Heading>
+      {trash ? (
+        <Tabs.Root
+          value={category}
+          onValueChange={(v) => {
+            setCategory(v)
+            pick([])
+          }}
+        >
+          <Tabs.List className="trash-tabs" aria-label="ゴミ箱のカテゴリ">
+            {trashCategories.map(([key, name]) => (
+              <Tabs.Trigger key={key} value={key}>
+                {name}
+              </Tabs.Trigger>
+            ))}
+          </Tabs.List>
+          <Tabs.Content value={category}>{content}</Tabs.Content>
+        </Tabs.Root>
+      ) : (
+        content
       )}
     </>
   )

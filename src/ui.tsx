@@ -192,7 +192,9 @@ export function Form({
   children,
   danger = false,
   className,
+  inline = false,
 }: {
+  inline?: boolean
   className?: string
   title: string
   close: () => void
@@ -205,51 +207,87 @@ export function Form({
     [busy, setBusy] = useState(false),
     [dirty, setDirty] = useState(false)
   const lock = useRef(false)
-  return (
+  const route = useRef(location.hash)
+  const allowLeave = useRef(false)
+  const finish = () => {
+    allowLeave.current = true
+    close()
+  }
+  useEffect(() => {
+    if (!inline) return
+    const leave = (e: Event) => {
+      if (allowLeave.current || route.current === location.hash || (!dirty && !busy)) return
+      if (busy || !confirm('入力した変更を破棄しますか？')) {
+        e.stopImmediatePropagation()
+        history.replaceState(null, '', route.current)
+      }
+    }
+    const unload = (e: BeforeUnloadEvent) => {
+      if (!allowLeave.current && (dirty || busy)) {
+        e.preventDefault()
+        e.returnValue = true
+      }
+    }
+    window.addEventListener('hashchange', leave, true)
+    window.addEventListener('projects:navigate', leave, true)
+    window.addEventListener('beforeunload', unload)
+    return () => {
+      window.removeEventListener('hashchange', leave, true)
+      window.removeEventListener('projects:navigate', leave, true)
+      window.removeEventListener('beforeunload', unload)
+    }
+  }, [inline, dirty, busy])
+  const form = (
+    <form
+      className={inline ? 'project-settings-form' : undefined}
+      onChange={() => setDirty(true)}
+      onClick={(e) => {
+        if ((e.target as Element).closest('button[data-dirty]')) setDirty(true)
+      }}
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing && e.key === 'Enter') e.stopPropagation()
+      }}
+      onSubmit={async (e) => {
+        e.preventDefault()
+        if (lock.current) return
+        lock.current = true
+        setBusy(true)
+        setError('')
+        try {
+          await submit(new FormData(e.currentTarget))
+          finish()
+        } catch (e) {
+          setError(message(e))
+        } finally {
+          setBusy(false)
+          lock.current = false
+        }
+      }}
+    >
+      {children}
+      {error && <p role="alert">{error}</p>}
+      <footer className="tools justify-end">
+        <Button
+          type="button"
+          disabled={busy}
+          variant="ghost"
+          onClick={() => {
+            if (!dirty || confirm('入力した変更を破棄しますか？')) finish()
+          }}
+        >
+          キャンセル
+        </Button>
+        <Button disabled={busy} variant={danger ? 'destructive' : 'default'}>
+          {busy ? '処理中' : action}
+        </Button>
+      </footer>
+    </form>
+  )
+  return inline ? (
+    form
+  ) : (
     <Modal title={title} close={close} busy={busy} dirty={dirty} className={className}>
-      <form
-        onChange={() => setDirty(true)}
-        onClick={(e) => {
-          if ((e.target as Element).closest('button[data-dirty]')) setDirty(true)
-        }}
-        onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing && e.key === 'Enter') e.stopPropagation()
-        }}
-        onSubmit={async (e) => {
-          e.preventDefault()
-          if (lock.current) return
-          lock.current = true
-          setBusy(true)
-          setError('')
-          try {
-            await submit(new FormData(e.currentTarget))
-            close()
-          } catch (e) {
-            setError(message(e))
-          } finally {
-            setBusy(false)
-            lock.current = false
-          }
-        }}
-      >
-        {children}
-        {error && <p role="alert">{error}</p>}
-        <footer className="tools justify-end">
-          <Button
-            type="button"
-            disabled={busy}
-            variant="ghost"
-            onClick={() => {
-              if (!dirty || confirm('入力した変更を破棄しますか？')) close()
-            }}
-          >
-            キャンセル
-          </Button>
-          <Button disabled={busy} variant={danger ? 'destructive' : 'default'}>
-            {busy ? '処理中' : action}
-          </Button>
-        </footer>
-      </form>
+      {form}
     </Modal>
   )
 }
@@ -261,7 +299,9 @@ export function Editor({
   after,
   title,
   className,
+  inline = false,
 }: {
+  inline?: boolean
   title?: string
   className?: string
   d: Data
@@ -294,6 +334,7 @@ export function Editor({
         title || kinds[kind] + (item.version ? 'を編集' : kind === 'connection' ? 'を追加' : 'を作成')
       }
       className={className}
+      inline={inline}
       action={item.version ? '保存' : kind === 'connection' ? '追加' : '作成'}
       submit={async (f) => {
         const i: Draft = { ...item, name: value(f, 'name') }
@@ -335,7 +376,7 @@ export function Editor({
         {label}
         <Input
           name="name"
-          autoFocus
+          autoFocus={!inline}
           required
           maxLength={255}
           pattern=".*\S.*"

@@ -20,6 +20,14 @@ test('プロジェクト名のメニューで全タブから設定・リネー�
   await expect(tabs.getByRole('link')).toHaveText(['ファイル', 'タスク', 'メモ', '連携', 'チャット'])
   await trigger().click()
   await expect(item('概要')).toHaveAttribute('aria-current', 'page')
+  await expect(item('ホーム')).toBeVisible()
+  for (const itemName of ['ホーム', '概要', 'メンバー', 'プロジェクト設定']) {
+    expect(
+      await item(itemName)
+        .locator('svg')
+        .evaluate((el) => getComputedStyle(el).color),
+    ).toBe(await item(itemName).evaluate((el) => getComputedStyle(el).color))
+  }
   await item('メンバー').click()
   await expect(page).toHaveURL(/\/members$/)
   await trigger().click()
@@ -32,11 +40,17 @@ test('プロジェクト名のメニューで全タブから設定・リネー�
   await page.keyboard.press('Escape')
   await expect(menu).toHaveCount(0)
   await action('プロジェクト設定')
-  await expect(page.getByRole('dialog', { name: 'プロジェクト設定' })).toBeVisible()
+  await expect(header.getByRole('heading', { name: 'プロジェクト設定' })).toBeVisible()
+  await expect(page).toHaveURL(/\/settings\?from=/)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(tabs).toHaveCount(0)
+  await page.reload()
+  await expect(header.getByRole('heading', { name: 'プロジェクト設定' })).toBeVisible()
   await expect(page.getByLabel('プロジェクト名')).toHaveValue(name)
   await page.getByLabel('タグ').fill('設定テスト')
   await page.getByRole('button', { name: '保存', exact: true }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(tabs.getByRole('link', { name: '連携' })).toHaveAttribute('aria-current', 'page')
   await action('名前を変更')
   await page.getByLabel('プロジェクト名').fill(renamed)
   await page.getByRole('button', { name: '保存', exact: true }).click()

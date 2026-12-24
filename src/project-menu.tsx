@@ -9,16 +9,23 @@ import {
   Trash,
   SquaresFour,
   Users,
+  House,
+  FileText,
+  CheckSquare,
+  NotePencil,
+  Tray,
+  ClockCounterClockwise,
 } from '@phosphor-icons/react'
 import { DropdownMenu } from 'radix-ui'
-import { editable, isShared, save, type Data } from './data'
-import { Editor, Form, go, Input, Remove, value } from './ui'
+import { editable, isShared, isOwner, save } from './data'
+import { Form, go, Input, Remove, value } from './ui'
 import { ProjectMark } from './project-appearance'
 import type { Entry } from '../shared/model'
-import { projectHref } from './shared-route'
+import { projectHref, projectSettingsHref } from './shared-route'
+import { Brand } from './brand'
 
-export function ProjectMenu({ project, d, tab }: { project: Entry; d: Data; tab: string }) {
-  const [mode, setMode] = useState<'settings' | 'rename' | 'remove' | ''>('')
+export function ProjectMenu({ project, tab, path }: { project: Entry; tab: string; path: string }) {
+  const [mode, setMode] = useState<'rename' | 'remove' | ''>('')
   const openingDialog = useRef(false)
   const selectDialog = (next: typeof mode) => {
     openingDialog.current = true
@@ -55,6 +62,12 @@ export function ProjectMenu({ project, d, tab }: { project: Entry; d: Data; tab:
               }}
             >
               <DropdownMenu.Item asChild>
+                <a href="#/projects">
+                  <House size={20} />
+                  ホーム
+                </a>
+              </DropdownMenu.Item>
+              <DropdownMenu.Item asChild>
                 <a
                   href={projectHref(project.id, '/overview')}
                   aria-current={tab === 'overview' ? 'page' : undefined}
@@ -77,9 +90,11 @@ export function ProjectMenu({ project, d, tab }: { project: Entry; d: Data; tab:
               {editable() && (
                 <>
                   <DropdownMenu.Separator />
-                  <DropdownMenu.Item onSelect={() => selectDialog('settings')}>
-                    <Gear size={20} />
-                    プロジェクト設定
+                  <DropdownMenu.Item asChild>
+                    <a href={projectSettingsHref(project.id, path)}>
+                      <Gear size={20} />
+                      プロジェクト設定
+                    </a>
                   </DropdownMenu.Item>
                   <DropdownMenu.Item onSelect={() => selectDialog('rename')}>
                     <PencilSimple size={20} />
@@ -113,15 +128,6 @@ export function ProjectMenu({ project, d, tab }: { project: Entry; d: Data; tab:
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
       </h1>
-      {mode === 'settings' && (
-        <Editor
-          d={d}
-          item={project}
-          close={close}
-          title="プロジェクト設定"
-          className="project-settings-dialog"
-        />
-      )}
       {mode === 'rename' && (
         <Form
           title="名前を変更"
@@ -147,5 +153,49 @@ export function ProjectMenu({ project, d, tab }: { project: Entry; d: Data; tab:
       )}
       {mode === 'remove' && <Remove items={[project]} close={close} after={() => go('/projects')} />}
     </>
+  )
+}
+
+export function WorkspaceMenu({ title, path }: { title: string; path: string }) {
+  const entries = [
+    ['projects', 'ホーム', House],
+    ['files', 'ファイル', FileText],
+    ['tasks', 'タスク', CheckSquare],
+    ['notes', 'メモ', NotePencil],
+    ['inbox', '受信箱', Tray],
+    ['star', 'スター', Star],
+    ['trash', 'ゴミ箱', Trash],
+    ['settings/audit', '変更履歴', ClockCounterClockwise],
+  ] as const
+  return (
+    <h1 className="frame-title project-menu-title" title={title || 'Plot'}>
+      <DropdownMenu.Root modal={false}>
+        <DropdownMenu.Trigger className="project-menu-trigger" aria-label={title || 'Plot'}>
+          {title ? <span className="project-name-text">{title}</span> : <Brand size={22} />}
+          <CaretDown size={14} className="project-menu-caret" aria-hidden="true" />
+        </DropdownMenu.Trigger>
+        <DropdownMenu.Portal>
+          <DropdownMenu.Content
+            className="project-menu"
+            aria-labelledby={undefined}
+            aria-label="ワークスペースメニュー"
+            align="start"
+            sideOffset={6}
+            collisionPadding={12}
+          >
+            {entries
+              .filter(([key]) => key !== 'settings/audit' || isOwner())
+              .map(([key, label, I]) => (
+                <DropdownMenu.Item asChild key={key}>
+                  <a href={'#/' + key} aria-current={path === '/' + key ? 'page' : undefined}>
+                    <I size={20} />
+                    {label}
+                  </a>
+                </DropdownMenu.Item>
+              ))}
+          </DropdownMenu.Content>
+        </DropdownMenu.Portal>
+      </DropdownMenu.Root>
+    </h1>
   )
 }
