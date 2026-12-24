@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type PointerEvent } from 'react'
+import { flushSync } from 'react-dom'
 import {
   Users,
   LinkSimple,
@@ -11,6 +12,7 @@ import {
   ListNumbers,
   X,
   Copy,
+  Check,
   GearSix,
   PaperPlaneTilt,
 } from '@phosphor-icons/react'
@@ -205,30 +207,26 @@ export function Members({
             </label>
           </div>
           <div className="collab-inline">
-            <Button disabled={busy} onClick={issueLink}>
-              <LinkSimple />
-              リンクを発行
+            <Button disabled={busy || copied} onClick={issueLink}>
+              {copied ? <Check /> : <LinkSimple />}
+              {copied ? 'コピー済み' : 'リンクを発行'}
             </Button>
-            <span role="status" className="collab-muted">
-              {copied ? 'コピーしました' : ''}
-            </span>
           </div>
           {url && (
             <div className="collab-inline">
               <Input readOnly value={url} aria-label="共有リンク" onFocus={(e) => e.target.select()} />
               <Icon
-                label="リンクをコピー"
+                label={copied ? 'コピー済み' : 'リンクをコピー'}
                 onClick={() =>
                   navigator.clipboard
                     .writeText(url)
                     .then(() => {
                       setCopied(true)
-                      setUrl('')
                     })
                     .catch(() => fail('リンクをコピーできませんでした。'))
                 }
               >
-                <Copy />
+                {copied ? <Check /> : <Copy />}
               </Icon>
             </div>
           )}
@@ -563,14 +561,16 @@ export function Chat({ access, state }: { access: string; state: State }) {
       fail('メッセージは4000文字までです。')
       return
     }
-    write(result.body)
-    setRefs(result.refs)
-    setQuery(undefined)
-    setChoice(0)
-    requestAnimationFrame(() => {
-      editor.current?.focus()
-      editor.current?.setSelectionRange(result.caret, result.caret)
+    // Commit the inserted reference before moving the caret. A delayed frame
+    // can otherwise override a user's next text selection or rapid edit.
+    flushSync(() => {
+      write(result.body)
+      setRefs(result.refs)
+      setQuery(undefined)
+      setChoice(0)
     })
+    editor.current?.focus()
+    editor.current?.setSelectionRange(result.caret, result.caret)
   }
   function quoteImage(m: ProjectMessage) {
     if (quote && quote.id !== m.id) {

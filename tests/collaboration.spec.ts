@@ -18,7 +18,7 @@ test('メンバーとチャットのタブ、共有リンク発行、行コメ�
   const { token } = await (await issued).json()
   const share = new URL('/#/share/' + token, page.url()).href
   if (browserName === 'chromium') {
-    await expect(page.getByRole('status').filter({ hasText: 'コピーしました' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'コピー済み', exact: true })).toBeVisible()
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(share)
     await expect(page.getByLabel('共有リンク', { exact: true })).toHaveCount(0)
   }

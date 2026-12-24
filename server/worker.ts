@@ -136,7 +136,7 @@ app.get('/auth/enter', async (c) => {
     await authenticate(c.req.raw, c.env)
     return c.redirect('/')
   } catch {
-    return c.redirect('/#login')
+    return c.redirect('/#login-error')
   }
 })
 app.route('/api/gas-sync', gasApi)

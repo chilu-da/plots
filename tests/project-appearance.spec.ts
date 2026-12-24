@@ -4,10 +4,16 @@ test('横断メモ作成、所属選択、プロジェクトのアイコンと�
   const name = '外観テスト ' + crypto.randomUUID().slice(0, 8)
   await p.getByRole('button', { name: '新規作成', exact: true }).click()
   await p.getByLabel('プロジェクト名').fill(name)
+  const toggle = p.getByRole('button', { name: 'アイコンとカラーを変更' })
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(p.getByRole('group', { name: 'アイコン一覧' })).toHaveCount(0)
+  await toggle.click()
   await p.getByRole('searchbox', { name: 'アイコンを検索' }).fill('ロケット')
   await expect(p.getByRole('group', { name: 'アイコン一覧' }).getByRole('button')).toHaveCount(1)
   await p.getByRole('button', { name: 'ロケット (Rocket)', exact: true }).click()
-  await p.getByLabel('HEX', { exact: true }).fill('#AABBCC')
+  await p.getByLabel('カラーピッカー').fill('#aabbcc')
+  await expect(p.getByText('自由カラー', { exact: true })).toHaveCount(0)
+  await toggle.click()
   await p.getByRole('button', { name: '作成', exact: true }).click()
   await expect(p.locator('header h1')).toHaveText(name)
   await expect(p.locator('header .project-mark')).toHaveCSS('background-color', 'rgb(170, 187, 204)')
@@ -15,7 +21,9 @@ test('横断メモ作成、所属選択、プロジェクトのアイコンと�
   await p.reload()
   await expect(p.locator('header .project-mark')).toHaveCSS('background-color', 'rgb(170, 187, 204)')
   await p.getByRole('button', { name: name + 'を編集', exact: true }).click()
-  await expect(p.getByLabel('HEX', { exact: true })).toHaveValue('#AABBCC')
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await toggle.click()
+  await expect(p.getByLabel('カラーピッカー')).toHaveValue('#aabbcc')
   await expect(p.getByRole('button', { name: 'ロケット (Rocket)', exact: true })).toHaveAttribute(
     'aria-pressed',
     'true',

@@ -333,6 +333,7 @@ export function ProjectAppearance({
   )
   const [color, setColor] = useState(item.projectColor || '')
   const [query, search] = useState('')
+  const [expanded, setExpanded] = useState(false)
   const filtered = catalog.filter(([name, words]) =>
     (name + ' ' + words)
       .normalize('NFKC')
@@ -343,90 +344,83 @@ export function ProjectAppearance({
   return (
     <fieldset className="project-appearance">
       <legend>アイコンとカラー</legend>
-      <div className="appearance-preview">
+      <button
+        type="button"
+        className="appearance-preview"
+        aria-label="アイコンとカラーを変更"
+        aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}
+      >
         <ProjectMark item={{ projectIcon: symbol, projectColor: hex }} size={30} />
-        <span>{byName.get(symbol)?.[1].split(' ')[0]}</span>
-      </div>
-      <label>
-        アイコンを検索
-        <Input
-          type="search"
-          placeholder="名前・キーワード"
-          value={query}
-          onChange={(e) => search(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') e.preventDefault()
-          }}
-        />
-      </label>
+      </button>
       <input type="hidden" name="projectIcon" value={symbol} />
-      <div className="project-symbol-grid" role="group" aria-label="アイコン一覧">
-        {filtered.map(([name, words]) => {
-          const Mark = icons[name] as Icon
-          const label = words.split(' ')[0]
-          return (
+      <input type="hidden" name="projectColor" value={hex || ''} />
+      {expanded && (
+        <div className="appearance-options">
+          <Input
+            type="search"
+            aria-label="アイコンを検索"
+            placeholder="検索"
+            value={query}
+            onChange={(e) => search(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') e.preventDefault()
+            }}
+          />
+          <div className="project-symbol-grid" role="group" aria-label="アイコン一覧">
+            {filtered.map(([name, words]) => {
+              const Mark = icons[name] as Icon
+              const label = words.split(' ')[0]
+              return (
+                <button
+                  type="button"
+                  data-dirty
+                  key={name}
+                  aria-label={label + ' (' + name + ')'}
+                  aria-pressed={name === symbol}
+                  onClick={() => setSymbol(name)}
+                >
+                  <Mark size={22} />
+                </button>
+              )
+            })}
+          </div>
+          {!filtered.length && <small>一致するアイコンはありません</small>}
+          <div className="project-swatches" role="group" aria-label="プリセットカラー">
             <button
               type="button"
               data-dirty
-              key={name}
-              aria-label={label + ' (' + name + ')'}
-              title={label + ' (' + name + ')'}
-              aria-pressed={name === symbol}
-              onClick={() => setSymbol(name)}
+              aria-label="カラーなし"
+              aria-pressed={!color}
+              onClick={() => setColor('')}
             >
-              <Mark size={22} />
+              <X size={18} />
             </button>
-          )
-        })}
-      </div>
-      {!filtered.length && <small>一致するアイコンはありません</small>}
-      <div className="project-swatches" role="group" aria-label="プリセットカラー">
-        <button
-          type="button"
-          data-dirty
-          aria-label="カラーなし"
-          aria-pressed={!color}
-          onClick={() => setColor('')}
-        >
-          <X size={18} />
-        </button>
-        {presets.map((c) => (
-          <button
-            type="button"
-            data-dirty
-            key={c}
-            title={c}
-            aria-label={c}
-            aria-pressed={hex === c}
-            style={{ backgroundColor: c, color: ink(c) }}
-            onClick={() => setColor(c)}
-          >
-            {hex === c && <Check size={18} />}
-          </button>
-        ))}
-      </div>
-      <div className="appearance-color-inputs">
-        <label>
-          自由カラー
-          <input
-            type="color"
-            aria-label="カラーピッカー"
-            value={hex || '#66A2DE'}
-            onChange={(e) => setColor(e.target.value.toUpperCase())}
-          />
-        </label>
-        <label>
-          HEX
-          <Input
-            name="projectColor"
-            placeholder="#66A2DE"
-            pattern="#[0-9a-fA-F]{6}"
-            maxLength={7}
-            value={color}
-            onChange={(e) => setColor(e.target.value)}
-          />
-        </label>
-      </div>
+            {presets.map((c) => (
+              <button
+                type="button"
+                data-dirty
+                key={c}
+                title={c}
+                aria-label={c}
+                aria-pressed={hex === c}
+                style={{ backgroundColor: c, color: ink(c) }}
+                onClick={() => setColor(c)}
+              >
+                {hex === c && <Check size={18} />}
+              </button>
+            ))}
+            <input
+              type="color"
+              className="appearance-color-well"
+              aria-label="カラーピッカー"
+              value={hex || '#66A2DE'}
+              data-custom={!!hex && !presets.includes(hex)}
+              onChange={(e) => setColor(e.target.value.toUpperCase())}
+            />
+          </div>
+        </div>
+      )}
     </fieldset>
   )
 }

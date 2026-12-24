@@ -949,6 +949,31 @@ header {
   align-items: start;
   gap: 1.4rem;
 }
+.login-form {
+  width: 100%;
+  display: grid;
+  gap: 16px;
+}
+.login-form label {
+  display: grid;
+  gap: 6px;
+}
+.login-frame h1:focus,
+.login-result h1:focus {
+  outline: none;
+}
+.login-result {
+  align-items: center;
+  text-align: center;
+}
+.login-result h1 {
+  font-size: 1.1rem;
+  font-weight: 500;
+  line-height: 1.75;
+}
+.login-error {
+  color: var(--destructive);
+}
 .login-brand {
   display: flex;
   align-items: center;

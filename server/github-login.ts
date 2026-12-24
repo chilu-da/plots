@@ -108,7 +108,7 @@ export function githubLoginRoutes<E extends GitHubLoginEnv>(
       !githubLoginEnabled(c.env) ||
       c.env.SITE_ORIGIN !== new URL(c.req.url).origin
     )
-      return c.redirect('/#login')
+      return c.redirect('/#login-error')
     const state = random()
     const verifier = random()
     setCookie(c, stateCookie, state + '.' + verifier, { ...cookieOptions, maxAge: 600 })
@@ -137,7 +137,7 @@ export function githubLoginRoutes<E extends GitHubLoginEnv>(
       !githubLoginEnabled(c.env) ||
       c.env.SITE_ORIGIN !== new URL(c.req.url).origin
     )
-      return c.redirect('/#login')
+      return c.redirect('/#login-error')
     const [state, verifier] = (getCookie(c, stateCookie) ?? '').split('.')
     deleteCookie(c, stateCookie, cookieOptions)
     const code = c.req.query('code')
@@ -147,7 +147,7 @@ export function githubLoginRoutes<E extends GitHubLoginEnv>(
       !tokenFormat.test(verifier) ||
       !code
     )
-      return c.redirect('/#login')
+      return c.redirect('/#login-error')
     try {
       const response = await fetch('https://github.com/login/oauth/access_token', {
         method: 'POST',
@@ -161,14 +161,14 @@ export function githubLoginRoutes<E extends GitHubLoginEnv>(
           redirect_uri: c.env.SITE_ORIGIN + '/auth/github/callback',
         }),
       })
-      if (!response.ok) return c.redirect('/#login')
+      if (!response.ok) return c.redirect('/#login-error')
       const { access_token } = z.object({ access_token: z.string().min(1) }).parse(await response.json())
       const { subject, email } = await githubUser(access_token)
       await authorize(c.env, subject, email)
       await setSession(c, subject, email)
       return c.redirect('/')
     } catch {
-      return c.redirect('/#login')
+      return c.redirect('/#login-error')
     }
   })
   app.use('/auth/firebase/session', bodyLimit({ maxSize: 12000 }))

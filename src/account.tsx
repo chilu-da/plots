@@ -1,7 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
-import { EnvelopeSimple, SignOut, PencilSimple, Trash } from '@phosphor-icons/react'
+import {
+  EnvelopeSimple,
+  EnvelopeSimpleOpen,
+  WarningCircle,
+  CaretLeft,
+  SignOut,
+  PencilSimple,
+  Trash,
+} from '@phosphor-icons/react'
 import { ProfileAvatar, profileImage } from './profile-avatar'
-import { api, session, message, post, problem, Problem } from './data'
+import { api, session, message, post, Problem } from './data'
 import { Button, Form, Icon, Input, value } from './ui'
 import { Brand } from './brand'
 import { GoogleMark, GitHubMark } from './login-marks'
@@ -71,13 +79,26 @@ type AuthOptions = {
   signup?: boolean
   firebase?: { apiKey: string; authDomain: string; projectId: string; appId: string }
 }
-const labels = { login: 'メールでログイン', register: 'アカウントを作成', reset: 'パスワードを再設定' }
+const labels = {
+  login: 'メールでログイン',
+  register: '新規登録',
+  reset: 'パスワードを再設定',
+  resend: '確認メールを再送',
+}
+type LoginMode = keyof typeof labels
+type Result = 'verification-sent' | 'verification-failed' | 'reset-sent' | 'login-failed'
 export function Login({ error }: { error: unknown }) {
   const [options, set] = useState<AuthOptions>()
-  const [mode, setMode] = useState<keyof typeof labels>()
+  const [mode, setMode] = useState<LoginMode>()
+  const [result, setResult] = useState<Result | undefined>(() =>
+    location.hash === '#login-error' ? 'login-failed' : undefined,
+  )
+  const [address, setAddress] = useState('')
   const [status, setStatus] = useState('')
   const [busy, setBusy] = useState(false)
   const [googleLogin, setGoogleLogin] = useState<() => Promise<void>>()
+  const lock = useRef(false)
+  const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => {
     fetch('/auth/status', { redirect: 'error' })
       .then((r) => r.json())
@@ -88,38 +109,173 @@ export function Login({ error }: { error: unknown }) {
     if (!options?.firebase) return
     let active = true
     const config = options.firebase
-    // Initialize Firebase's popup resolver before the click needs user activation.
     import('./firebase-auth')
       .then((auth) => auth.prepareGoogleLogin(config))
       .then((login) => {
         if (active) setGoogleLogin(() => login)
       })
-      .catch(() => {
-        if (active) setStatus('Google ログインの準備に失敗しました。ページを再読み込みしてください。')
-      })
+      .catch(() => {})
     return () => {
       active = false
     }
   }, [options?.firebase])
+  useEffect(() => {
+    heading.current?.focus()
+  }, [mode, result])
+  function navigate(next?: LoginMode) {
+    if (location.hash === '#login-error') history.replaceState(null, '', '#login')
+    setMode(next)
+    setResult(undefined)
+    setStatus('')
+  }
   function failure(error: unknown) {
     const code = (error as { code?: string })?.code
-    if (code === 'auth/email-already-in-use') return 'このメールアドレスは登録済みです。'
+    if (code === 'auth/email-already-in-use')
+      return '登録済みです。ログインから確認メールを再送できます。'
     if (code === 'auth/too-many-requests') return 'しばらく時間をおいて再試行してください。'
-    if (code === 'auth/invalid-credential') return 'メールアドレスかパスワードを確認してください。'
+    if (
+      code === 'auth/invalid-credential' ||
+      code === 'auth/wrong-password' ||
+      code === 'auth/user-not-found'
+    )
+      return 'メールアドレスかパスワードを確認してください。'
+    if (code === 'auth/weak-password') return 'パスワードは8文字以上で入力してください。'
+    if (code === 'auth/invalid-email') return 'メールアドレスを確認してください。'
+    if (code === 'auth/operation-not-allowed') return 'メールによる登録が現在利用できません。'
     if (code === 'auth/popup-blocked')
       return 'このサイトのポップアップを許可してから再試行してください。'
     if (code === 'auth/popup-closed-by-user') return ''
     if (error instanceof Problem) return error.message
-    if (code && /^auth\/[a-z-]+$/.test(code))
-      return 'ログインサービスに接続できませんでした。 (' + code + ')'
     return 'ログインサービスに接続できませんでした。'
   }
+  if (result) {
+    const loginFailed = result === 'login-failed'
+    const failed = result === 'verification-failed' || loginFailed
+    const reset = result === 'reset-sent'
+    const Symbol = failed ? WarningCircle : EnvelopeSimpleOpen
+    return (
+      <main className="login login-result" key={result}>
+        <Symbol size={64} weight="light" aria-hidden="true" />
+        <h1 ref={heading} tabIndex={-1}>
+          {loginFailed
+            ? 'ログインを完了できませんでした。'
+            : failed
+              ? '確認メールを送信できませんでした。'
+              : reset
+                ? '登録済みの場合は、再設定のメールが届きます。'
+                : '確認メールを送りました。メールアドレスを確認してからログインしてください。'}
+        </h1>
+        <div className="login-methods">
+          <Button onClick={() => navigate(loginFailed ? undefined : 'login')}>ログイン</Button>
+          {!reset && !loginFailed && (
+            <Button variant="ghost" onClick={() => navigate('resend')}>
+              確認メールを再送
+            </Button>
+          )}
+        </div>
+      </main>
+    )
+  }
+  if (mode && options?.firebase) {
+    const config = options.firebase
+    return (
+      <main className="login login-frame" key={mode}>
+        <Icon label="戻る" onClick={() => navigate()} disabled={busy}>
+          <CaretLeft />
+        </Icon>
+        <h1 ref={heading} tabIndex={-1}>
+          {labels[mode]}
+        </h1>
+        <form
+          className="login-form"
+          onSubmit={async (e) => {
+            e.preventDefault()
+            if (lock.current) return
+            lock.current = true
+            setBusy(true)
+            setStatus('')
+            const data = new FormData(e.currentTarget)
+            const email = value(data, 'email')
+            setAddress(email)
+            try {
+              const outcome = await (
+                await import('./firebase-auth')
+              ).emailLogin(config, mode, email, String(data.get('password') || ''))
+              if (outcome === 'verification-sent' || outcome === 'verification-failed')
+                setResult(outcome)
+              else if (mode === 'reset') setResult('reset-sent')
+            } catch (e) {
+              setStatus(failure(e))
+            } finally {
+              setBusy(false)
+              lock.current = false
+            }
+          }}
+        >
+          <label>
+            メールアドレス
+            <Input
+              type="email"
+              name="email"
+              autoComplete="email"
+              defaultValue={address}
+              onChange={(e) => setAddress(e.target.value)}
+              required
+              disabled={busy}
+            />
+          </label>
+          {mode !== 'reset' && (
+            <label>
+              パスワード
+              <Input
+                type="password"
+                name="password"
+                required
+                disabled={busy}
+                minLength={mode === 'register' ? 8 : undefined}
+                autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+              />
+            </label>
+          )}
+          {status && (
+            <p className="login-error" role="alert">
+              {status}
+            </p>
+          )}
+          <Button disabled={busy} aria-busy={busy} type="submit">
+            {mode === 'register'
+              ? 'アカウントを作成'
+              : mode === 'reset'
+                ? '再設定メールを送る'
+                : labels[mode]}
+          </Button>
+          {mode === 'login' && (
+            <>
+              <Button type="button" variant="ghost" onClick={() => navigate('reset')} disabled={busy}>
+                パスワードを忘れた場合
+              </Button>
+              <Button type="button" variant="ghost" onClick={() => navigate('resend')} disabled={busy}>
+                確認メールを再送
+              </Button>
+            </>
+          )}
+          {mode === 'register' && (
+            <Button type="button" variant="ghost" onClick={() => navigate('login')} disabled={busy}>
+              ログイン
+            </Button>
+          )}
+        </form>
+      </main>
+    )
+  }
   return (
-    <main className="login">
+    <main className="login" key="providers">
       <div className="login-brand">
         <Brand size={40} />
       </div>
-      <h1>{mode === 'register' ? '新規登録' : 'ログイン'}</h1>
+      <h1 ref={heading} tabIndex={-1}>
+        ログイン
+      </h1>
       {options?.enabled && (
         <div className="login-methods">
           {(options.github ?? options.provider === 'github') && (
@@ -152,12 +308,12 @@ export function Login({ error }: { error: unknown }) {
                 <GoogleMark />
                 Google でログイン
               </Button>
-              <Button variant="outline" onClick={() => setMode('login')}>
+              <Button variant="outline" onClick={() => navigate('login')}>
                 <EnvelopeSimple aria-hidden="true" focusable="false" />
                 メールでログイン
               </Button>
               {options.signup && (
-                <Button variant="ghost" onClick={() => setMode('register')}>
+                <Button variant="ghost" onClick={() => navigate('register')}>
                   新規アカウント作成
                 </Button>
               )}
@@ -176,59 +332,14 @@ export function Login({ error }: { error: unknown }) {
           )}
         </div>
       )}
-      {mode && options?.firebase && (
-        <Form
-          title={labels[mode]}
-          action={mode === 'reset' ? '再設定メールを送る' : labels[mode]}
-          close={() => setMode(undefined)}
-          submit={async (f) => {
-            setStatus('')
-            try {
-              setStatus(
-                (await (
-                  await import('./firebase-auth')
-                ).emailLogin(
-                  options.firebase!,
-                  mode,
-                  value(f, 'email'),
-                  String(f.get('password') || ''),
-                )) || '',
-              )
-            } catch (e) {
-              problem(failure(e))
-            }
-          }}
-        >
-          <label>
-            メールアドレス
-            <Input type="email" name="email" autoComplete="email" required />
-          </label>
-          {mode !== 'reset' && (
-            <label>
-              パスワード
-              <Input
-                type="password"
-                name="password"
-                required
-                minLength={mode === 'register' ? 8 : undefined}
-                autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
-              />
-            </label>
-          )}
-          {mode === 'login' && (
-            <Button type="button" variant="ghost" onClick={() => setMode('reset')}>
-              パスワードを忘れた場合
-            </Button>
-          )}
-        </Form>
+      {status && (
+        <p className="login-error" role="alert">
+          {status}
+        </p>
       )}
-      {status && <p role="status">{status}</p>}
-      {!status && options?.enabled === false && <p role="status">この環境のログインは準備中です。</p>}
-      {!status && options?.enabled && location.hash === '#login' && (
-        <p role="status">ログインを完了できませんでした。もう一度お試しください。</p>
-      )}
+      {options?.enabled === false && <p role="alert">ログインは現在利用できません。</p>}
       {!options && error instanceof Problem && error.status !== 401 && (
-        <p role="status">{message(error)}</p>
+        <p role="alert">{message(error)}</p>
       )}
     </main>
   )

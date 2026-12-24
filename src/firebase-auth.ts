@@ -47,11 +47,13 @@ export async function prepareGoogleLogin(config: FirebaseOptions) {
 }
 export async function emailLogin(
   config: FirebaseOptions,
-  mode: 'login' | 'register' | 'reset',
+  mode: 'login' | 'register' | 'reset' | 'resend',
   email: string,
   password: string,
 ) {
   const client = auth(config)
+  client.languageCode = 'ja'
+  await client.authStateReady()
   if (mode === 'reset') {
     await sendPasswordResetEmail(client, email).catch((e) => {
       if (e?.code !== 'auth/user-not-found') throw e
@@ -64,8 +66,14 @@ export async function emailLogin(
       : await signInWithEmailAndPassword(client, email, password)
   try {
     if (!user.emailVerified) {
-      await sendEmailVerification(user)
-      return '確認メールを送りました。メールアドレスを確認してからログインしてください。'
+      try {
+        await sendEmailVerification(user)
+        return 'verification-sent' as const
+      } catch {
+        // Creation may already have succeeded. Never report a successful send
+        // when Firebase rejected it; allow authentication-based retry.
+        return 'verification-failed' as const
+      }
     }
     await finish(user)
   } finally {

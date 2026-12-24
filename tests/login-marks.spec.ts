@@ -50,6 +50,8 @@ for (const theme of ['light', 'dark']) {
     const email = page.getByRole('button', { name: 'メールでログイン' })
     await expect(email.locator('svg[aria-hidden="true"]')).toBeVisible()
     await email.click()
-    await expect(page.getByRole('dialog').getByLabel('メールアドレス')).toBeVisible()
+    await expect(page.getByRole('main').getByLabel('メールアドレス')).toBeVisible()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(github).toHaveCount(0)
   })
 }
