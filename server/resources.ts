@@ -138,18 +138,44 @@ export async function listResources(c: Context, name: string, cursor?: string): 
     const account = cred.account
     if (!account || !/^[\da-f]{32}$/i.test(account))
       fail(409, 'Cloudflareの対象アカウントを確認してください。')
-    const data = (await (
-      await read(
-        'https://api.cloudflare.com/client/v4/accounts/' +
-          account +
-          (p === 'pages' ? '/pages/projects?per_page=50&page=' + page : '/workers/scripts'),
-      )
-    ).json()) as { result: { name?: string; id?: string }[]; result_info?: { total_pages?: number } }
-    items = data.result.map((row) => {
-      const target = bounded(p === 'pages' ? row.name : row.id)
-      return { target, name: target }
-    })
-    if (p === 'pages' && page < (data.result_info?.total_pages || 0)) next = String(page + 1)
+    const base = 'https://api.cloudflare.com/client/v4/accounts/' + account
+    type CloudflareProjects = {
+      result: { name?: string; id?: string }[]
+      result_info?: { total_pages?: number; total_count?: number }
+    }
+    if (p === 'pages') {
+      // Pages accepts at most 10 projects per request. Retain up to 50 per Plot page.
+      const perPage = 10
+      for (let current = page; current < page + 5 && current <= 1000; current++) {
+        const data = (await (
+          await read(base + '/pages/projects?per_page=' + perPage + '&page=' + current)
+        ).json()) as CloudflareProjects
+        if (!data.result.length) {
+          next = undefined
+          break
+        }
+        for (const row of data.result.slice(0, perPage)) {
+          const target = bounded(row.name)
+          items.push({ target, name: target })
+        }
+        const total =
+          data.result_info?.total_pages ??
+          (data.result_info?.total_count === undefined
+            ? 0
+            : Math.ceil(data.result_info.total_count / perPage))
+        next =
+          Number.isSafeInteger(total) && current < Math.min(total, 1000)
+            ? String(current + 1)
+            : undefined
+        if (!next) break
+      }
+    } else {
+      const data = (await (await read(base + '/workers/scripts')).json()) as CloudflareProjects
+      items = data.result.map((row) => {
+        const target = bounded(row.id)
+        return { target, name: target }
+      })
+    }
   }
   return {
     items: items
