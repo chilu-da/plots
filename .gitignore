@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.data/
+.backups/
+.wrangler/
+.dev.vars*
+.env*
+test-results/
+playwright-report/
+.DS_Store
+*.log
+*.tsbuildinfo
+
+wrangler.*.jsonc
+backup-copy/
+restored-data/

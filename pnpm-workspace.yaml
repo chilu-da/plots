@@ -1,0 +1,7 @@
+allowBuilds:
+  esbuild: true
+  workerd: true
+  sharp: false
+
+overrides:
+  playwright-core: "1.65.2"

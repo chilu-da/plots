@@ -1,0 +1,380 @@
+import { CompactEncrypt, compactDecrypt, base64url, importPKCS8, SignJWT } from 'jose'
+import type { Hono } from 'hono'
+import { z } from 'zod'
+import type { AuthContext } from './accounts.ts'
+import { drive, type DriveKeys } from './drive.ts'
+import { fail, owner, sql, type Context } from './store.ts'
+
+export type IntegrationKeys = DriveKeys & {
+  INTEGRATION_KEY?: string
+  GITHUB_APP_SLUG?: string
+  GITHUB_APP_ID?: string
+  GITHUB_APP_PRIVATE_KEY?: string
+  GITHUB_INSTALL_ACCOUNT?: string
+  FIGMA_CLIENT_ID?: string
+  FIGMA_CLIENT_SECRET?: string
+}
+const providers = ['github', 'figma', 'cloudflare', 'drive'] as const
+type Provider = (typeof providers)[number]
+type Credential = {
+  token?: string
+  refresh?: string
+  expires?: number
+  installation?: string
+  identity?: string
+  folder?: string
+  account?: string
+}
+const providerRule = z.enum(providers)
+const random = () => base64url.encode(crypto.getRandomValues(new Uint8Array(32)))
+function key(s: Context) {
+  const k = s.keys.INTEGRATION_KEY
+  if (!k) fail(503, '接続用の暗号化キーが未設定です。')
+  const bytes = base64url.decode(k)
+  if (bytes.length !== 32) fail(503, '接続用の暗号化キーを確認してください。')
+  return bytes
+}
+function configured(s: Context, p: Provider) {
+  const k = s.keys
+  if (s.local || !k.INTEGRATION_KEY) return false
+  if (p === 'github')
+    return !!(
+      k.GITHUB_APP_SLUG &&
+      k.GITHUB_APP_ID &&
+      k.GITHUB_APP_PRIVATE_KEY &&
+      k.GITHUB_INSTALL_ACCOUNT
+    )
+  if (p === 'figma') return !!(k.FIGMA_CLIENT_ID && k.FIGMA_CLIENT_SECRET)
+  if (p === 'drive') return !!(k.DRIVE_CLIENT_ID && k.DRIVE_CLIENT_SECRET && k.DRIVE_TIER === 'standard')
+  return true
+}
+export async function connectionStatus(s: Context) {
+  const { results } = await sql(
+    s,
+    'SELECT provider FROM credentials WHERE workspace=? AND connected=1',
+  ).all<{ provider: Provider }>()
+  return providers.map((provider) => ({
+    provider,
+    ready: configured(s, provider),
+    connected: results.some((x) => x.provider === provider),
+  }))
+}
+async function readSecret(s: Context, p: Provider, includeDisconnected = false) {
+  const record = await sql(
+    s,
+    'SELECT secret,connected FROM credentials WHERE workspace=? AND provider=?',
+    p,
+  ).first<{ secret: string; connected: number }>()
+  if (!record || (!includeDisconnected && !record.connected)) return
+  const { plaintext } = await compactDecrypt(record.secret, key(s))
+  const decoded = JSON.parse(new TextDecoder().decode(plaintext))
+  if (decoded.workspace !== s.workspace || decoded.provider !== p)
+    fail(503, '認証情報を読み込めません。')
+  return { value: decoded.value as Credential, record: record.secret }
+}
+async function writeSecret(
+  s: Context,
+  p: Provider,
+  value: Credential,
+  connected = true,
+  expected?: string,
+) {
+  const secret = await new CompactEncrypt(
+    new TextEncoder().encode(JSON.stringify({ workspace: s.workspace, provider: p, value })),
+  )
+    .setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
+    .encrypt(key(s))
+  if (expected) {
+    return s.db
+      .prepare(
+        'UPDATE credentials SET secret=?,connected=? WHERE workspace=? AND provider=? AND secret=?',
+      )
+      .bind(secret, Number(connected), s.workspace, p, expected)
+      .run()
+  }
+  return sql(
+    s,
+    'INSERT INTO credentials VALUES(?,?,?,?) ON CONFLICT(workspace,provider) DO UPDATE SET secret=excluded.secret,connected=excluded.connected',
+    p,
+    secret,
+    Number(connected),
+  ).run()
+}
+async function checked<T>(url: string, init: RequestInit = {}) {
+  const r = await fetch(url, { ...init, redirect: 'error' })
+  if (r.status === 429) fail(429, '連携先の利用上限に達しました。時間をおいて再試行してください。')
+  if (!r.ok) fail(502, '連携先の認証または権限を確認してください。')
+  return (await r.json()) as T
+}
+async function githubApp(s: Context, path: string, options: RequestInit = {}) {
+  const { GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY } = s.keys
+  const signing = await importPKCS8(GITHUB_APP_PRIVATE_KEY!.replaceAll('\\n', '\n'), 'RS256')
+  const jwt = await new SignJWT({})
+    .setProtectedHeader({ alg: 'RS256' })
+    .setIssuer(GITHUB_APP_ID!)
+    .setIssuedAt(Math.floor(Date.now() / 1000) - 30)
+    .setExpirationTime('5m')
+    .sign(signing)
+  return checked<{ token?: string; account?: { login?: string }; suspended_at?: string }>(
+    `https://api.github.com/app/${path}`,
+    {
+      ...options,
+      headers: {
+        Authorization: 'Bearer ' + jwt,
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'Projects',
+        'Content-Type': 'application/json',
+      },
+    },
+  )
+}
+const endpoints = {
+  figma: {
+    auth: 'https://www.figma.com/oauth',
+    token: 'https://api.figma.com/v1/oauth/token',
+    scope: 'file_content:read',
+  },
+  drive: {
+    auth: 'https://accounts.google.com/o/oauth2/v2/auth',
+    token: 'https://oauth2.googleapis.com/token',
+    scope: 'https://www.googleapis.com/auth/drive.file',
+  },
+}
+function oid(s: Context, p: 'figma' | 'drive') {
+  return p === 'figma'
+    ? [s.keys.FIGMA_CLIENT_ID!, s.keys.FIGMA_CLIENT_SECRET!]
+    : [s.keys.DRIVE_CLIENT_ID!, s.keys.DRIVE_CLIENT_SECRET!]
+}
+const callback = (origin: string, p: Provider) => origin + '/api/integrations/' + p + '/callback'
+async function exchange(s: Context, p: 'figma' | 'drive', parameters: Record<string, string>) {
+  const [id, secret] = oid(s, p)
+  const body = new URLSearchParams(parameters)
+  if (p === 'drive') {
+    body.set('client_id', id)
+    body.set('client_secret', secret)
+  }
+  const token = await checked<{ access_token?: string; refresh_token?: string; expires_in?: number }>(
+    endpoints[p].token,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        ...(p === 'figma' ? { Authorization: 'Basic ' + btoa(id + ':' + secret) } : {}),
+      },
+      body,
+    },
+  )
+  if (!token.access_token) fail(502, '連携先がアクセストークンを発行しませんでした。')
+  return {
+    token: token.access_token,
+    refresh: token.refresh_token,
+    expires: Date.now() + Number(token.expires_in || 3600) * 1000,
+  }
+}
+async function start(s: Context, p: Exclude<Provider, 'cloudflare'>, origin: string) {
+  const state = random(),
+    verifier = random()
+  await sql(
+    s,
+    `INSERT INTO authorization_requests VALUES(?,?,?,?,?,?)
+   ON CONFLICT(workspace,subject,provider) DO UPDATE SET state=excluded.state,verifier=excluded.verifier,expires=excluded.expires`,
+    s.actor,
+    p,
+    state,
+    verifier,
+    Date.now() + 600000,
+  ).run()
+  if (p === 'github') {
+    if (!/^[a-z0-9-]+$/i.test(s.keys.GITHUB_APP_SLUG!)) fail(503, 'GitHub App 名を確認してください。')
+    return 'https://github.com/apps/' + s.keys.GITHUB_APP_SLUG + '/installations/new?state=' + state
+  }
+  const challenge = base64url.encode(
+    new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))),
+  )
+  const params = new URLSearchParams({
+    client_id: oid(s, p)[0],
+    redirect_uri: callback(origin, p),
+    scope: endpoints[p].scope,
+    state,
+    response_type: 'code',
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+  })
+  if (p === 'drive') {
+    params.set('access_type', 'offline')
+    params.set('prompt', 'consent')
+  }
+  return endpoints[p].auth + '?' + params
+}
+async function complete(s: Context, p: Exclude<Provider, 'cloudflare'>, url: URL) {
+  const state = url.searchParams.get('state') || ''
+  const saved = await sql(
+    s,
+    `DELETE FROM authorization_requests WHERE workspace=? AND subject=? AND provider=? AND state=? AND expires>?
+ RETURNING verifier`,
+    s.actor,
+    p,
+    state,
+    Date.now(),
+  ).first<{ verifier: string }>()
+  if (!saved) fail(403, '接続の有効期限が切れました。')
+  if (p === 'github') {
+    const id = z
+      .string()
+      .regex(/^\d{1,20}$/)
+      .parse(url.searchParams.get('installation_id'))
+    const install = await githubApp(s, 'installations/' + id)
+    if (
+      install.suspended_at ||
+      install.account?.login?.toLowerCase() !== s.keys.GITHUB_INSTALL_ACCOUNT?.toLowerCase()
+    )
+      fail(403, '許可された GitHub アカウントを選んでください。')
+    await writeSecret(s, p, { installation: id })
+    return
+  }
+  const code = z.string().min(1).max(2000).parse(url.searchParams.get('code'))
+  const response = await exchange(s, p, {
+    code,
+    code_verifier: saved.verifier,
+    redirect_uri: callback(url.origin, p),
+    grant_type: 'authorization_code',
+  })
+  if (!response.refresh) fail(502, '更新用トークンを取得できませんでした。接続をやり直してください。')
+  if (p === 'figma') {
+    await writeSecret(s, p, response)
+    return
+  }
+  const headers = { Authorization: 'Bearer ' + response.token }
+  const who = await checked<{ user?: { permissionId?: string } }>(
+    'https://www.googleapis.com/drive/v3/about?fields=user(permissionId)',
+    { headers },
+  )
+  const identity = who.user?.permissionId
+  if (!identity) fail(502, 'Google Drive のアカウントを確認できません。')
+  const old = (await readSecret(s, p, true))?.value
+  if (old?.identity && old.identity !== identity)
+    fail(409, '前回と同じ Google アカウントを選んでください。')
+  let folder = old?.folder
+  if (folder) {
+    const existing = await checked<{ trashed?: boolean }>(
+      'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(folder) + '?fields=trashed',
+      { headers },
+    )
+    if (existing.trashed) fail(409, 'Google Drive のゴミ箱から保存フォルダを復元してください。')
+  } else {
+    folder = (
+      await checked<{ id: string }>('https://www.googleapis.com/drive/v3/files?fields=id', {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Projects', mimeType: 'application/vnd.google-apps.folder' }),
+      })
+    ).id
+  }
+  await writeSecret(s, p, { refresh: response.refresh, identity, folder })
+}
+export function integrationRoutes<E extends object>(app: Hono<AuthContext<E>>) {
+  app.get('/api/integrations', async (c) => c.json(await connectionStatus(c.var.session)))
+  app.post('/api/integrations/:p', async (c) => {
+    const s = c.var.session
+    owner(s)
+    const p = providerRule.parse(c.req.param('p'))
+    if (!configured(s, p)) fail(503, '連携に必要な設定を確認してください。')
+    const { action, token, account } = z
+      .object({
+        action: z.enum(['connect', 'disconnect']),
+        token: z
+          .string()
+          .regex(/^[\w.-]{20,256}$/)
+          .optional(),
+        account: z
+          .string()
+          .regex(/^[a-f0-9]{32}$/i)
+          .optional(),
+      })
+      .parse(await c.req.json())
+    if (action === 'disconnect') {
+      const old = await readSecret(s, p)
+      if (old)
+        await writeSecret(
+          s,
+          p,
+          p === 'drive' ? { folder: old.value.folder, identity: old.value.identity } : {},
+          false,
+          old.record,
+        )
+      if (p === 'figma') await sql(s, 'DELETE FROM remote_cache WHERE workspace=?').run()
+      await sql(s, 'DELETE FROM authorization_requests WHERE workspace=? AND provider=?', p).run()
+      return c.json({ ok: true })
+    }
+    if (p !== 'cloudflare') return c.json({ url: await start(s, p, new URL(c.req.url).origin) })
+    if (!token || !account) fail(400, 'アカウント ID と API トークンを入力してください。')
+    const res = await fetch('https://api.cloudflare.com/client/v4/user/tokens/verify', {
+      headers: { Authorization: 'Bearer ' + token },
+      redirect: 'error',
+    })
+    const accountCheck = res.ok
+      ? res
+      : await fetch('https://api.cloudflare.com/client/v4/accounts/' + account + '/tokens/verify', {
+          headers: { Authorization: 'Bearer ' + token },
+          redirect: 'error',
+        })
+    const proof = (await accountCheck.json()) as { success?: boolean; result?: { status?: string } }
+    if (!accountCheck.ok || !proof.success || proof.result?.status !== 'active')
+      fail(422, '有効な Cloudflare API トークンを入力してください。')
+    const services = await Promise.all(
+      ['/workers/scripts', '/pages/projects?per_page=1'].map((path) =>
+        fetch('https://api.cloudflare.com/client/v4/accounts/' + account + path, {
+          headers: { Authorization: 'Bearer ' + token },
+          redirect: 'error',
+        }),
+      ),
+    )
+    if (!services.some((r) => r.ok))
+      fail(422, '対象アカウントの Workers または Pages の読み取り権限が必要です。')
+    await writeSecret(s, p, { token, account })
+    return c.json({ ok: true })
+  })
+  app.get('/api/integrations/:p/callback', async (c) => {
+    const s = c.var.session
+    owner(s)
+    const p = providerRule.parse(c.req.param('p'))
+    if (p === 'cloudflare' || !configured(s, p)) fail(404, '連携先が見つかりません。')
+    try {
+      await complete(s, p, new URL(c.req.url))
+      return c.redirect('/#/settings/connections?status=connected', 303)
+    } catch {
+      return c.redirect('/#/settings/connections?status=failed', 303)
+    }
+  })
+}
+export async function serviceCredential(s: Context, p: Exclude<Provider, 'drive'>) {
+  if (!configured(s, p)) return
+  const saved = await readSecret(s, p)
+  if (!saved) return
+  const { value } = saved
+  if (p === 'cloudflare') return { token: value.token, account: value.account }
+  if (p === 'github') {
+    if (!value.installation) return
+    return {
+      token: (
+        await githubApp(s, 'installations/' + value.installation + '/access_tokens', { method: 'POST' })
+      ).token,
+    }
+  }
+  if (value.token && value.expires && value.expires > Date.now() + 30000) return { token: value.token }
+  if (!value.refresh) fail(503, 'Figma に再接続してください。')
+  const next = await exchange(s, 'figma', { grant_type: 'refresh_token', refresh_token: value.refresh })
+  await writeSecret(s, p, { ...next, refresh: next.refresh || value.refresh }, true, saved.record)
+  return { token: next.token }
+}
+export async function connectedDrive(s: Context) {
+  if (!configured(s, 'drive')) return
+  const saved = await readSecret(s, 'drive')
+  if (!saved) return
+  return drive(s, {
+    ...s.keys,
+    DRIVE_REFRESH_TOKEN: saved.value.refresh,
+    DRIVE_FOLDER_ID: saved.value.folder,
+    UPLOAD_KEY: s.keys.INTEGRATION_KEY,
+  })
+}

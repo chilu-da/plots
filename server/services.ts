@@ -1,0 +1,231 @@
+import { z } from 'zod'
+import { idSchema, safeURL, type Entry } from '../shared/model.ts'
+import type { Remote } from '../shared/service.ts'
+import { serviceCredential } from './integrations.ts'
+import { get, owner, sql, fail, type Context } from './store.ts'
+async function target(c: Context, id: string) {
+  owner(c)
+  const item = await get(c, idSchema.parse(id))
+  if (
+    item?.kind !== 'connection' ||
+    item.deleted ||
+    !item.target ||
+    !item.provider ||
+    (await get(c, item.project!))?.deleted
+  )
+    fail(404, '連携先が見つかりません。')
+  const allow = c.keys.ALLOWED_TARGETS?.split(',').map((x) => x.trim())
+  if (allow && !allow.includes(item.provider + ':' + item.target))
+    fail(403, 'この連携先の API は許可されていません。')
+  return item
+}
+async function client(c: Context, item: Entry) {
+  const k = c.keys,
+    p = item.provider,
+    t = item.target!
+  const credential = await serviceCredential(c, p === 'github' || p === 'figma' ? p : 'cloudflare')
+  const key =
+    credential?.token ||
+    (p === 'github' ? k.GITHUB_TOKEN : p === 'figma' ? k.FIGMA_TOKEN : k.CF_API_TOKEN)
+  const account = credential?.account || k.CF_ACCOUNT
+  if (!key || (!['github', 'figma'].includes(p!) && !account)) fail(503, '未接続です。')
+  const base =
+    p === 'github'
+      ? 'https://api.github.com/repos/' + t
+      : p === 'figma'
+        ? 'https://api.figma.com/v1/files/' + new URL(t).pathname.split('/')[2]
+        : 'https://api.cloudflare.com/client/v4/accounts/' +
+          account +
+          (p === 'pages' ? '/pages/projects/' : '/workers/scripts/') +
+          t
+  return async (path: string, method = 'GET', body?: unknown) => {
+    const res = await fetch(base + path, {
+      method,
+      redirect: 'error',
+      headers: {
+        'User-Agent': 'Projects',
+        'Content-Type': 'application/json',
+        ...(p === 'figma' && !credential
+          ? { 'X-Figma-Token': key }
+          : { Authorization: 'Bearer ' + key }),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    })
+    if (res.status === 429 || (res.headers.get('x-ratelimit-remaining') === '0' && !res.ok))
+      fail(429, 'API の利用上限に達しました。制限の解除後に再試行してください。')
+    if (!res.ok)
+      fail(
+        502,
+        res.status === 403 || res.status === 401
+          ? '連携先の認証と権限を確認してください。'
+          : '連携先で処理できませんでした。',
+      )
+    const data = await res.json()
+    if (data?.success === false) fail(502, '連携先で処理できませんでした。')
+    return data
+  }
+}
+type Api = Awaited<ReturnType<typeof client>>
+async function checks(call: Api, sha: string) {
+  const data = await call('/commits/' + sha + '/check-runs')
+  return (
+    data.check_runs
+      .map(
+        (r: { name: string; conclusion: string; status: string }) =>
+          r.name + ' ' + (r.conclusion || r.status),
+      )
+      .join('、') || 'チェックなし'
+  )
+}
+export async function inspect(c: Context, id: string): Promise<Remote[]> {
+  const item = await target(c, id)
+  const call = await client(c, item)
+  const rows: Remote[] = []
+  if (item.provider === 'github') {
+    const [pulls, issues, branches, commits] = await Promise.all(
+      [
+        '/pulls?state=all&per_page=8',
+        '/issues?per_page=10',
+        '/branches?per_page=10',
+        '/commits?per_page=10',
+      ].map((path) => call(path)),
+    )
+    for (const pr of pulls) {
+      const [summary, reviews] = await Promise.all([
+        checks(call, pr.head.sha),
+        call('/pulls/' + pr.number + '/reviews'),
+      ])
+      rows.push({
+        type: 'PR',
+        id: String(pr.number),
+        label: '#' + pr.number + ' ' + pr.title,
+        url: pr.html_url,
+        sha: pr.head.sha,
+        mergeSha: pr.merged_at ? pr.merge_commit_sha : undefined,
+        branch: pr.head.ref,
+        base: pr.base.ref,
+        state: pr.merged_at ? 'マージ済み' : pr.state === 'open' ? '未マージ' : 'クローズ',
+        date: pr.merged_at || undefined,
+        checks: [summary, ...reviews.map((r: { state: string }) => r.state)].join('、レビュー'),
+        action: pr.state === 'open' && !pr.draft ? 'merge' : undefined,
+      })
+    }
+    for (const i of issues)
+      if (!i.pull_request)
+        rows.push({
+          type: 'Issue',
+          label: '#' + i.number + ' ' + i.title,
+          url: i.html_url,
+          state: i.state,
+        })
+    for (const b of branches) rows.push({ type: 'ブランチ', label: b.name, sha: b.commit.sha })
+    for (const r of commits)
+      rows.push({
+        type: 'コミット',
+        label: r.commit.message,
+        url: r.html_url,
+        sha: r.sha,
+        date: r.commit.author.date,
+      })
+  } else if (item.provider === 'figma') {
+    const key = item.target!
+    const cache = await sql(
+      c,
+      'SELECT data FROM remote_cache WHERE workspace=? AND target=? AND expires>?',
+      key,
+      Date.now(),
+    ).first<{ data: string }>()
+    if (cache) return JSON.parse(cache.data)
+    const file = await call('?depth=2')
+    rows.push({ type: 'デザイン', label: file.name, url: key, date: file.lastModified })
+    for (const page of file.document.children)
+      for (const frame of page.children || [])
+        if (frame.type === 'FRAME') {
+          const url = new URL(key)
+          url.searchParams.set('node-id', frame.id)
+          rows.push({ type: 'フレーム', label: frame.name, url: String(url) })
+          if (rows.length >= 100) break
+        }
+    await sql(
+      c,
+      'INSERT OR REPLACE INTO remote_cache VALUES (?,?,?,?)',
+      key,
+      Date.now() + 7 * 86400000,
+      JSON.stringify(rows),
+    ).run()
+  } else {
+    const data = await call('/deployments')
+    for (const d of (data.result.deployments ?? data.result).slice(0, 20)) {
+      const meta = d.deployment_trigger?.metadata
+      rows.push({
+        type: 'デプロイ',
+        label: d.id,
+        id: d.id,
+        url: d.url,
+        sha: meta?.commit_hash,
+        branch: meta?.branch,
+        environment: d.environment,
+        state: d.latest_stage?.status || d.strategy,
+        date: d.created_on,
+        action: item.provider === 'pages' && meta?.commit_hash ? 'retry' : undefined,
+      })
+    }
+  }
+  return rows.map((row) => ({ ...row, url: row.url && safeURL(row.url) ? row.url : undefined }))
+}
+export async function execute(c: Context, id: string, body: unknown) {
+  const item = await target(c, id)
+  if (c.keys.ALLOW_ACTIONS !== 'yes') fail(403, '外部操作は無効です。')
+  const a = z
+    .object({
+      op: idSchema,
+      version: z.int(),
+      action: z.enum(['merge', 'retry']),
+      id: z.string().regex(/^[a-zA-Z0-9-]+$/),
+      sha: z.string().regex(/^[a-f0-9]{40}$/i),
+      base: z.string(),
+      checks: z.string(),
+      confirmed: z.literal(true),
+    })
+    .parse(body)
+  if (a.version !== item.version) fail(409, '連携先が変更されました。')
+  const call = await client(c, item)
+  if (a.action === 'merge' && item.provider === 'github') {
+    const pr = await call('/pulls/' + a.id)
+    if (
+      pr.base.ref !== a.base ||
+      pr.head.sha !== a.sha ||
+      pr.state !== 'open' ||
+      pr.draft ||
+      (await checks(call, a.sha)) !== a.checks.split('、レビュー')[0]
+    )
+      fail(409, 'PR の内容またはチェック結果が変わりました。')
+  } else if (a.action === 'retry' && item.provider === 'pages') {
+    const { result } = await call('/deployments/' + a.id)
+    if (result.environment !== a.base || result.deployment_trigger?.metadata?.commit_hash !== a.sha)
+      fail(409, 'デプロイ対象が変わりました。')
+  } else fail(403, 'この操作は許可されていません。')
+  const started = await sql(
+    c,
+    'INSERT OR IGNORE INTO actions VALUES(?,?,?,?,?,?,?)',
+    a.op,
+    id,
+    c.actor,
+    a.action + ' ' + a.id + ' ' + a.base + ' ' + a.sha,
+    '結果未確認',
+    Date.now(),
+  ).run()
+  if (!started.meta.changes) fail(409, '送信済みの操作です。連携先で結果を確認してください。')
+  const result =
+    a.action === 'merge'
+      ? await call('/pulls/' + a.id + '/merge', 'PUT', { sha: a.sha })
+      : await call('/deployments/' + a.id + '/retry', 'POST')
+  if (a.action === 'merge' && !result.merged)
+    fail(409, 'マージされませんでした。GitHub の状態を確認してください。')
+  const outcome = a.action === 'merge' ? 'マージ済み' : '再デプロイを受け付けました'
+  await c.db
+    .prepare('UPDATE actions SET outcome=? WHERE workspace=? AND id=?')
+    .bind(outcome, c.workspace, a.op)
+    .run()
+  return { outcome }
+}

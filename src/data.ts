@@ -1,0 +1,339 @@
+import Dexie, { type Table } from 'dexie'
+import { useLiveQuery } from 'dexie-react-hooks'
+import {
+  CHUNK,
+  content,
+  digest,
+  schema,
+  uid,
+  type Change,
+  type Edit,
+  type Entry,
+  type Item,
+  type Session,
+} from '../shared/model.ts'
+
+function scope() {
+  return encodeURIComponent(JSON.stringify([session.generation, session.workspace, session.user]))
+}
+export class Problem extends Error {
+  status = 0
+}
+export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const res = await fetch('/api/' + path, {
+    ...init,
+    headers: { 'X-Projects': '1', ...(session ? { 'X-Projects-Scope': scope() } : {}), ...init.headers },
+    redirect: 'error',
+  })
+  if (!res.ok) {
+    const info = await res.json().catch(() => ({}))
+    const e = new Problem(info.error || '接続できません。認証と利用上限を確認してください。')
+    e.status = res.status
+    throw e
+  }
+  return res.json()
+}
+export const post = <T>(path: string, data: unknown) =>
+  api<T>(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  })
+export const message = (e: unknown) =>
+  e instanceof Problem
+    ? e.message
+    : e instanceof Error && e.name.includes('Quota')
+      ? '端末の空き容量が足りません。'
+      : '保存先と通信できません。'
+type Pending = Edit & {
+  seq?: number
+  time: number
+  conflict?: boolean
+  error?: string
+  progress?: number
+}
+class Cache extends Dexie {
+  records!: Table<Entry, string>
+  pending!: Table<Pending, number>
+  files!: Table<{ hash: string; bytes: number; mime: string }, string>
+  parts!: Table<{ hash: string; index: number; bytes: ArrayBuffer }, [string, number]>
+  meta!: Table<{ key: string; value: number }, string>
+  constructor(name: string) {
+    super(name)
+    this.version(1).stores({
+      records: 'id',
+      pending: '++seq,&op,data.id',
+      files: 'hash',
+      meta: 'key',
+      parts: '[hash+index],hash',
+    })
+  }
+}
+export let db: Cache
+export let session: Session
+export const editable = () => session.role !== 'viewer'
+export const isOwner = () => session.role === 'owner'
+export async function start() {
+  session = await api<Session>('session')
+  db = new Cache('projects:' + scope())
+  await db.open()
+  await sync()
+  window.addEventListener('online', () => void sync(true))
+  window.addEventListener('offline', () => report('オフライン'))
+  window.addEventListener('focus', () => void sync())
+  setInterval(() => {
+    if (!document.hidden) void sync()
+  }, 60000)
+}
+function project(p: Pending): Entry {
+  return { ...p.data, version: p.base + 1, modified: p.time }
+}
+export function useData() {
+  return useLiveQuery(() =>
+    db.transaction('r', db.records, db.pending, db.meta, async () => {
+      const records = await db.records.toArray(),
+        pending = await db.pending.toArray()
+      const server = new Map(records.map((i) => [i.id, i]))
+      const map = new Map(server)
+      for (const p of pending) map.set(p.data.id, project(p))
+      return {
+        all: [...map.values()].sort((a, b) => b.modified - a.modified),
+        map,
+        server,
+        pending,
+        last: (await db.meta.get('last'))?.value,
+      }
+    }),
+  )
+}
+export type Data = NonNullable<ReturnType<typeof useData>>
+export const syncState = { busy: false, error: '', counter: 0 }
+const listeners = new EventTarget()
+export function watch(f: () => void) {
+  listeners.addEventListener('change', f)
+  return () => listeners.removeEventListener('change', f)
+}
+function report(error: string) {
+  syncState.error = error
+  syncState.counter++
+  listeners.dispatchEvent(new Event('change'))
+}
+export function problem(text: string): never {
+  throw new Problem(text)
+}
+export type Draft = Item & Partial<Pick<Entry, 'version' | 'modified'>>
+export async function save(...drafts: Draft[]) {
+  return store(drafts)
+}
+export async function store(drafts: Draft[], files: { hash: string; blob: Blob }[] = []) {
+  if (!editable()) problem('閲覧権限では変更できません。')
+  // Store bounded ArrayBuffers. WebKit may reject Blob and File in IndexedDB.
+  for (const { hash, blob } of files) {
+    if (await db.files.get(hash)) continue
+    for (let index = 0; index < blob.size; index += CHUNK) {
+      const bytes = await blob.slice(index, index + CHUNK).arrayBuffer()
+      await db.parts.put({ hash, index, bytes })
+    }
+  }
+  const result = await db.transaction('rw', db.pending, db.records, db.files, async () => {
+    const result: Entry[] = []
+    for (const d of drafts) {
+      const { version = 0, modified, ...input } = d
+      const parsed = schema.safeParse(input)
+      if (!parsed.success) problem('名前、URL、タグの長さと形式を確認してください。')
+      const data = parsed.data
+      const last = await db.pending.where('data.id').equals(data.id).last()
+      const current = last ? last.base + 1 : ((await db.records.get(data.id))?.version ?? 0)
+      if (current !== version)
+        problem('この項目は変更されています。入力内容を控え、開き直してください。')
+      const p: Pending = { data, time: Date.now(), base: version, op: uid() }
+      await db.pending.add(p)
+      result.push(project(p))
+    }
+    await db.files.bulkPut(files.map(({ hash, blob }) => ({ hash, bytes: blob.size, mime: blob.type })))
+    return result
+  })
+  void sync()
+  return result
+}
+export async function addFile(file: File, project?: string, parent?: string, replace?: Entry) {
+  const hash = await digest(file)
+  const data: Draft = {
+    ...replace,
+    kind: 'file',
+    id: replace?.id ?? uid(),
+    project,
+    parent,
+    name: file.name,
+    bytes: file.size,
+    hash,
+    mime: file.type,
+  }
+  return (await store([data], [{ hash, blob: file }]))[0]
+}
+export async function readFile(i: Entry) {
+  const cached = await db.files.get(i.hash!)
+  if (cached) {
+    const chunks = await db.parts.where('hash').equals(i.hash!).sortBy('index')
+    const blob = new Blob(
+      chunks.map((c) => c.bytes),
+      { type: cached.mime },
+    )
+    if (blob.size === i.bytes) return blob
+  }
+  const res = await fetch('/api/blobs/' + i.hash, {
+    redirect: 'error',
+    headers: { 'X-Projects-Scope': scope() },
+  })
+  if (!res.ok) problem('ファイルを取得できません。')
+  const blob = await res.blob()
+  if (blob.size !== i.bytes || (await digest(blob)) !== i.hash) problem('ファイルの内容が一致しません。')
+  return blob
+}
+export function download(blob: Blob, name: string) {
+  const el = document.createElement('a')
+  el.href = URL.createObjectURL(blob)
+  el.download = name
+  el.click()
+  setTimeout(() => URL.revokeObjectURL(el.href), 60000)
+}
+async function upload(p: Pending) {
+  const { hash, bytes } = p.data
+  if (!hash || bytes === undefined) return
+  const stored = await db.files.get(hash)
+  if (!stored) return
+  const send = (pos: number, body?: Blob) =>
+    api<{ next: number; done: boolean }>('blobs/' + hash + '?size=' + bytes + '&pos=' + pos, {
+      method: 'PUT',
+      body,
+    })
+  let status = await send(-1)
+  while (!status.done) {
+    const pos = status.next === bytes && bytes ? 0 : status.next
+    const index = Math.floor(pos / CHUNK) * CHUNK
+    const chunk = await db.parts.get([hash, index])
+    if (bytes && !chunk) problem('端末にファイル本体がありません。')
+    const parts = chunk ? [chunk.bytes] : []
+    if (index !== pos && index + CHUNK < bytes) {
+      const extra = await db.parts.get([hash, index + CHUNK])
+      if (extra) parts.push(extra.bytes)
+    }
+    status = await send(pos, new Blob(parts).slice(pos - index, pos - index + CHUNK))
+    if (!status.done && status.next <= pos) problem('転送が止まりました。再試行してください。')
+    await db.pending.update(p.seq!, { progress: status.next })
+  }
+}
+async function apply(changes: Change[], advance: boolean) {
+  await db.transaction('rw', db.records, db.pending, db.files, db.parts, db.meta, async () => {
+    for (const { item, op } of changes) {
+      if (((await db.records.get(item.id))?.version ?? 0) < item.version) await db.records.put(item)
+      const local = await db.pending.where({ op }).first()
+      if (local) {
+        await db.pending.delete(local.seq!)
+        if (item.hash) {
+          await db.files.delete(item.hash)
+          await db.parts.where('hash').equals(item.hash).delete()
+        }
+      }
+    }
+    if (advance && changes.length)
+      await db.meta.put({
+        key: 'cursor',
+        value: Math.max((await db.meta.get('cursor'))?.value || 0, changes.at(-1)!.cursor),
+      })
+  })
+}
+async function pull() {
+  let batch: Change[]
+  do {
+    batch = await api<Change[]>('changes?after=' + ((await db.meta.get('cursor'))?.value ?? 0))
+    await apply(batch, true)
+  } while (batch.length === 50)
+}
+export async function resolveConflict(item: Entry, method: 'copy' | 'server' | 'mine') {
+  await db.transaction('rw', db.pending, db.records, async () => {
+    const queue = await db.pending.where('data.id').equals(item.id).toArray()
+    const remote = await db.records.get(item.id)
+    if (!queue.some((p) => p.conflict) || !remote || queue.at(-1)?.base !== item.version - 1)
+      problem('競合の状態が変わりました。')
+    await db.pending.bulkDelete(queue.map((x) => x.seq!))
+    if (method !== 'server') {
+      const data = content(item)
+      if (method === 'copy') {
+        data.id = uid()
+        data.name = data.name.slice(0, 247) + '（端末のコピー）'
+        data.deleted = false
+      }
+      await db.pending.add({
+        data,
+        base: method === 'copy' ? 0 : remote.version,
+        op: uid(),
+        time: Date.now(),
+      })
+    }
+  })
+  void sync()
+}
+async function cycle(retry: boolean) {
+  if (!navigator.onLine) {
+    report('オフライン')
+    return
+  }
+  try {
+    await pull()
+    if (editable() && (await db.pending.count())) {
+      const blocked = new Set<string>()
+      for (const p of await db.pending.toArray()) {
+        const id = p.data.id
+        if (
+          blocked.has(id) ||
+          p.conflict ||
+          (p.error && !retry) ||
+          [p.data.project, p.data.parent, p.data.ref].some((k) => k && blocked.has(k))
+        ) {
+          blocked.add(id)
+          continue
+        }
+        try {
+          if (p.error) await db.pending.update(p.seq!, { error: undefined })
+          if (p.data.kind === 'file') await upload(p)
+          const change = await post<Change>('changes', { op: p.op, base: p.base, data: p.data })
+          await apply([change], false)
+        } catch (e) {
+          const conflict = e instanceof Problem && e.status === 409
+          await db.pending.update(p.seq!, { error: message(e), conflict })
+          blocked.add(id)
+          if (e instanceof Problem && [401, 412, 429, 507].includes(e.status)) break
+        }
+      }
+      await pull()
+    }
+    await db.meta.put({ key: 'last', value: Date.now() })
+    report('')
+  } catch (e) {
+    report(message(e))
+  }
+}
+let again = false,
+  force = false
+export async function sync(retry = false) {
+  force ||= retry
+  if (syncState.busy) {
+    again = true
+    return
+  }
+  syncState.busy = true
+  report(syncState.error)
+  try {
+    do {
+      again = false
+      const attempt = force
+      force = false
+      if (navigator.locks) await navigator.locks.request(db.name, () => cycle(attempt))
+      else await cycle(attempt)
+    } while (again)
+  } finally {
+    syncState.busy = false
+    report(syncState.error)
+  }
+}

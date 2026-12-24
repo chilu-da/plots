@@ -1,0 +1,183 @@
+import { Hono } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
+import { HTTPException } from 'hono/http-exception'
+import { z } from 'zod'
+import { CHUNK, editSchema, idSchema, hashSchema, maxBytes, type Session } from '../shared/model.ts'
+import { blobInfo, changes, commit, fail, owner, sql, writable, type Context } from './store.ts'
+import { inspect, execute } from './services.ts'
+import { accountRoutes, type AuthContext } from './accounts.ts'
+import { connectedDrive, connectionStatus, integrationRoutes } from './integrations.ts'
+
+export function api<E extends object>(auth: (req: Request, env: E) => Promise<Context>) {
+  const app = new Hono<AuthContext<E>>()
+  app.onError((e, c) => {
+    if (e instanceof HTTPException) return c.json({ error: e.message }, e.status)
+    if (e instanceof z.ZodError || e instanceof SyntaxError)
+      return c.json({ error: '入力内容と形式を確認してください。' }, 400)
+    return c.json(
+      {
+        error:
+          'サーバーに接続できないか、利用上限に達しました。未送信の変更は同期画面で確認してください。',
+      },
+      503,
+    )
+  })
+  app.use('*', async (c, next) => {
+    c.header('X-Content-Type-Options', 'nosniff')
+    c.header('Referrer-Policy', 'no-referrer')
+    c.header('Cache-Control', 'private, no-store')
+    c.header(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+    )
+    const origin = c.req.header('origin')
+    if (origin && origin !== new URL(c.req.url).origin) fail(403, '送信元が一致しません。')
+    if (!['GET', 'HEAD'].includes(c.req.method) && (!origin || c.req.header('x-projects') !== '1'))
+      fail(403, '送信元を確認できません。')
+    const session = await auth(c.req.raw, c.env)
+    const expected = c.req.header('x-projects-scope')
+    if (expected) {
+      const replica = await session.db
+        .prepare('SELECT generation FROM replica WHERE id=?')
+        .bind(1)
+        .first<{ generation: string }>()
+      if (
+        expected !==
+        encodeURIComponent(JSON.stringify([replica?.generation, session.workspace, session.actor]))
+      )
+        fail(412, 'アカウントまたは保存先が変更されました。ページを再読み込みしてください。')
+    }
+    c.set('session', session)
+    await next()
+  })
+  app.use(
+    '*',
+    bodyLimit({ maxSize: CHUNK, onError: () => fail(413, '送信サイズが上限を超えています。') }),
+  )
+  app.get('/api/session', async (c) => {
+    const s = c.var.session,
+      k = s.keys
+    const status = (await connectionStatus(s))
+      .filter((p) => p.connected && p.ready)
+      .map((p) => p.provider)
+    const connections = status.flatMap((p) =>
+      p === 'cloudflare' ? ['pages', 'worker'] : p === 'drive' ? [] : [p],
+    )
+    const replica = await s.db
+      .prepare('SELECT generation FROM replica WHERE id=?')
+      .bind(1)
+      .first<{ generation: string }>()
+    if (!replica) fail(503, 'データベースの初期設定が必要です。')
+    return c.json({
+      generation: replica.generation,
+      workspace: s.workspace,
+      user: s.actor,
+      role: s.role,
+      storage: s.local ? 'local' : status.includes('drive') ? 'drive' : 'none',
+      connections,
+      actions: k.ALLOW_ACTIONS === 'yes' && s.role === 'owner',
+    } satisfies Session)
+  })
+  app.get('/api/changes', async (c) =>
+    c.json(
+      await changes(
+        c.var.session,
+        z.coerce
+          .number()
+          .int()
+          .nonnegative()
+          .parse(c.req.query('after') || 0),
+      ),
+    ),
+  )
+  app.post('/api/changes', async (c) =>
+    c.json(await commit(c.var.session, editSchema.parse(await c.req.json()))),
+  )
+  app.get('/api/files/:id/versions', async (c) => {
+    const id = idSchema.parse(c.req.param('id'))
+    const before = z.coerce
+      .number()
+      .int()
+      .positive()
+      .parse(c.req.query('before') || Number.MAX_SAFE_INTEGER)
+    const { results } = await sql(
+      c.var.session,
+      `SELECT data,version,modified FROM changes WHERE workspace=? AND entity=? AND version<? AND json_extract(data,'$.kind')='file' ORDER BY version DESC LIMIT 30`,
+      id,
+      before,
+    ).all<{ data: string; version: number; modified: number }>()
+    return c.json(
+      results.map((r) => ({ ...JSON.parse(r.data), version: r.version, modified: r.modified })),
+    )
+  })
+  app.get('/api/audit', async (c) => {
+    const s = c.var.session
+    owner(s)
+    return c.json(
+      (
+        await sql(
+          s,
+          `SELECT action,outcome,target,stamp FROM actions WHERE workspace=? UNION ALL SELECT CASE WHEN json_extract(data,'$.deleted')=1 THEN 'ゴミ箱に移動' WHEN version=1 THEN '作成' ELSE '変更' END,'確定',entity,modified FROM changes WHERE workspace=? ORDER BY stamp DESC LIMIT 100`,
+          s.workspace,
+        ).all()
+      ).results,
+    )
+  })
+  app.get('/api/blobs/:hash', async (c) => {
+    const s = c.var.session,
+      info = await blobInfo(s, hashSchema.parse(c.req.param('hash')))
+    s.storage ??= await connectedDrive(s)
+    if (!info || !s.storage) fail(404, 'ファイルを取得できません。')
+    const file = await s.storage.read(info.location)
+    if (!file.ok || !file.body) fail(502, '保存先からファイルを取得できません。')
+    return new Response(file.body, {
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': String(info.bytes),
+        'Content-Disposition': 'attachment',
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'private, no-store',
+      },
+    })
+  })
+  app.put('/api/blobs/:hash', async (c) => {
+    const s = c.var.session
+    writable(s)
+    s.storage ??= await connectedDrive(s)
+    if (!s.storage) fail(503, 'Google Drive が未接続です。ファイルはこの端末で送信を待っています。')
+    const hash = hashSchema.parse(c.req.param('hash'))
+    const { size, pos } = z
+      .object({
+        size: z.coerce.number().int().min(0).max(maxBytes),
+        pos: z.coerce.number().int().min(-1).max(maxBytes),
+      })
+      .parse(c.req.query())
+    const stored = await blobInfo(s, hash)
+    if (stored) {
+      if (stored.bytes !== size) fail(409, 'ファイルのサイズが一致しません。')
+      return c.json({ next: size, done: true })
+    }
+    if (pos === -1) return c.json({ next: await s.storage.offset(hash, size), done: false })
+    const chunk = new Uint8Array(await c.req.arrayBuffer())
+    if (pos > size || chunk.length !== Math.min(CHUNK, size - pos) || (!chunk.length && size))
+      fail(400, '転送サイズが一致しません。')
+    const { next, location } = await s.storage.write(hash, size, pos, chunk)
+    if (location && next === size)
+      await sql(
+        s,
+        'INSERT OR IGNORE INTO blobs(workspace,hash,bytes,location) VALUES (?,?,?,?)',
+        hash,
+        size,
+        location,
+      ).run()
+    return c.json({ next, done: !!location && next === size })
+  })
+  app.post('/api/services/:id', async (c) => c.json(await inspect(c.var.session, c.req.param('id'))))
+  app.post('/api/services/:id/execute', async (c) =>
+    c.json(await execute(c.var.session, c.req.param('id'), await c.req.json())),
+  )
+  accountRoutes(app)
+  integrationRoutes(app)
+  return app
+}
