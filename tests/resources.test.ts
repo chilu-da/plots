@@ -332,3 +332,71 @@ test('Cloudflare OAuthは正規の読み取りスコープとPKCEを使い、再
   assert.equal(denied.status, 403)
   assert.equal(writes, 0)
 })
+
+test('Pagesの候補を10件ずつ最大50件取得し、最終ページ・空ページで停止する', async (t) => {
+  const { s, req, credential } = setup(t)
+  const account = 'a'.repeat(32)
+  Object.assign(s.keys, {
+    CLOUDFLARE_OAUTH_CLIENT_ID: 'test-client',
+    CLOUDFLARE_OAUTH_CLIENT_SECRET: 'test-only',
+    CLOUDFLARE_OAUTH_ACCOUNT: account,
+  })
+  await credential('cloudflare', {
+    token: 'test-read',
+    refresh: 'test-refresh',
+    expires: Date.now() + 3600000,
+    account,
+  })
+  let total = 58
+  let emptyPage = 0
+  const visited: number[] = []
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input))
+    assert.equal(url.origin, 'https://api.cloudflare.com')
+    assert.equal(url.pathname, '/client/v4/accounts/' + account + '/pages/projects')
+    assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer test-read')
+    assert.equal(url.searchParams.get('per_page'), '10')
+    const page = Number(url.searchParams.get('page'))
+    visited.push(page)
+    const rows =
+      page === emptyPage
+        ? []
+        : Array.from({ length: Math.min(10, Math.max(0, total - (page - 1) * 10)) }, (_, i) => ({
+            name: 'project-' + ((page - 1) * 10 + i),
+          }))
+    return Response.json({
+      success: true,
+      result: rows,
+      result_info: { total_pages: Math.ceil(total / 10) },
+    })
+  }
+  const list = async (cursor?: string) =>
+    (await req('/api/resources/pages' + (cursor ? '?cursor=' + cursor : ''))).json()
+  const first = await list()
+  assert.equal(first.items.length, 50)
+  assert.equal(first.next, '6')
+  assert.deepEqual(visited, [1, 2, 3, 4, 5])
+  const last = await list(first.next)
+  assert.equal(last.items.length, 8)
+  assert.equal(last.items[0].target, 'project-50')
+  assert.equal(last.next, undefined)
+  assert.deepEqual(visited, [1, 2, 3, 4, 5, 6])
+  visited.length = 0
+  total = 100
+  emptyPage = 2
+  const incomplete = await list()
+  assert.equal(incomplete.items.length, 10)
+  assert.equal(incomplete.next, undefined)
+  assert.deepEqual(visited, [1, 2])
+  visited.length = 0
+  emptyPage = 1
+  assert.deepEqual(await list(), { items: [] })
+  assert.deepEqual(visited, [1])
+  visited.length = 0
+  emptyPage = 0
+  total = 20000
+  const bounded = await list('999')
+  assert.equal(bounded.items.length, 20)
+  assert.equal(bounded.next, undefined)
+  assert.deepEqual(visited, [999, 1000])
+})
