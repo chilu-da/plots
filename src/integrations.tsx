@@ -1,6 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
+import {
+  ArrowClockwise,
+  ArrowSquareOut,
+  BookOpen,
+  CheckCircle,
+  Cloud,
+  FigmaLogo,
+  GithubLogo,
+  GoogleDriveLogo,
+  Plugs,
+  WarningCircle,
+} from '@phosphor-icons/react'
 import { api, isOwner, message, post, session } from './data'
-import { Button } from './ui'
+import { Button, Modal } from './ui'
 export const integrationNames = {
   github: 'GitHub',
   figma: 'Figma',
@@ -8,84 +20,273 @@ export const integrationNames = {
   drive: 'Google Drive',
 }
 type Provider = keyof typeof integrationNames
-export type Connection = { provider: Provider; ready: boolean; connected: boolean }
-export function IntegrationSettings() {
+export type Connection = {
+  provider: Provider
+  ready: boolean
+  connected: boolean
+  restriction?: 'local' | 'personal'
+}
+const serviceIcons = { github: GithubLogo, figma: FigmaLogo, cloudflare: Cloud, drive: GoogleDriveLogo }
+const setup = {
+  github: {
+    url: 'https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app',
+    name: 'GitHub App の登録方法',
+    instruction: 'GitHub App の Setup URL に次の URL を登録します。',
+    variables: 'GITHUB_APP_SLUG、GITHUB_APP_ID、GITHUB_APP_PRIVATE_KEY、GITHUB_INSTALL_ACCOUNT',
+  },
+  figma: {
+    url: 'https://developers.figma.com/docs/rest-api/oauth-apps/',
+    name: 'Figma のアプリ登録方法',
+    instruction: 'Figma の OAuth アプリに次のリダイレクト URL と file_content:read 権限を設定します。',
+    variables: 'FIGMA_CLIENT_ID、FIGMA_CLIENT_SECRET',
+  },
+  cloudflare: {
+    url: 'https://developers.cloudflare.com/fundamentals/oauth/',
+    name: 'Cloudflare のアプリ登録方法',
+    instruction: 'Cloudflare の OAuth クライアントに次のリダイレクト URL を設定します。',
+    variables: 'CLOUDFLARE_OAUTH_ACCOUNT、CLOUDFLARE_OAUTH_CLIENT_ID、CLOUDFLARE_OAUTH_CLIENT_SECRET',
+  },
+  drive: {
+    url: 'https://developers.google.com/workspace/drive/api/quickstart/js',
+    name: 'Google Drive API の設定方法',
+    instruction:
+      'Google Cloud で Drive API を有効にし、ウェブアプリ用の OAuth クライアントに次のリダイレクト URL を登録します。',
+    variables: 'DRIVE_CLIENT_ID、DRIVE_CLIENT_SECRET、DRIVE_TIER（standard）',
+  },
+} as const
+
+function Setup({
+  item,
+  close,
+  retry,
+  busy,
+}: {
+  item: Connection
+  close: () => void
+  retry: () => Promise<void>
+  busy: boolean
+}) {
+  const p = item.provider
+  const details = setup[p]
+  const repo = 'https://github.com/chilu-da/plots/blob/main/docs/cloud.md'
+  return (
+    <Modal title={integrationNames[p] + ' の接続設定'} close={close} busy={busy}>
+      {item.restriction === 'local' ? (
+        <>
+          <p>ローカル版は外部サービスに接続しません。接続するにはクラウド版を開いてください。</p>
+          <Button asChild variant="secondary">
+            <a
+              href="https://plot.chilu.workers.dev/#/settings/connections"
+              target="_blank"
+              rel="noreferrer"
+            >
+              クラウド版を開く <ArrowSquareOut aria-hidden="true" />
+            </a>
+          </Button>
+        </>
+      ) : item.restriction === 'personal' ? (
+        <p>GitHub App との接続は、アプリに登録されたワークスペースでのみ利用できます。</p>
+      ) : (
+        <>
+          <p>Plot の運営者による初期設定が必要です。</p>
+          <ol className="list-decimal space-y-3 ps-5">
+            <li>
+              {details.instruction}
+              <code className="block break-all text-sm mt-1">
+                {location.origin}/api/integrations/{p}/callback
+              </code>
+              <a className="underline" href={details.url} target="_blank" rel="noreferrer">
+                {details.name}
+              </a>
+            </li>
+            <li>
+              Plot を配信する Worker に、次の設定を登録します。
+              <code className="block break-all text-sm mt-1">{details.variables}</code>
+              <a className="underline" href={repo + '#接続ごとの条件'} target="_blank" rel="noreferrer">
+                共通の暗号化キーとサービス別の設定
+              </a>
+            </li>
+          </ol>
+          <Button variant="secondary" onClick={() => void retry()} disabled={busy}>
+            <ArrowClockwise aria-hidden="true" />
+            {busy ? '確認中' : '設定を再確認'}
+          </Button>
+        </>
+      )}
+    </Modal>
+  )
+}
+function stateText(p: Connection) {
+  if (p.restriction === 'local') return 'クラウド版のみ'
+  if (p.restriction === 'personal') return 'このワークスペースでは利用不可'
+  return p.ready ? (p.connected ? '接続済み' : '未接続') : p.connected ? '設定を確認' : '初期設定が必要'
+}
+export function IntegrationSettings({ only }: { only?: Provider }) {
   const [items, set] = useState<Connection[]>()
-  const [busy, setBusy] = useState<Provider>()
+  const [busy, setBusy] = useState(false)
+  const [guide, setGuide] = useState<Connection>()
+  const [notice, setNotice] = useState('')
   const running = useRef(false)
-  const status = new URLSearchParams(location.hash.split('?')[1]).get('status')
+  const query = new URLSearchParams(location.hash.split('?')[1])
+  const status = query.get('status')
+  const selected = query.get('provider')
   const [error, show] = useState(
     status === 'failed'
       ? '接続できませんでした。選択したアカウントと連携先の設定を確認してください。'
       : '',
   )
   async function reload() {
-    set(await api('integrations'))
-    Object.assign(session, await api('session'))
+    const [rows, current] = await Promise.all([
+      api<Connection[]>('integrations'),
+      api<typeof session>('session'),
+    ])
+    Object.assign(session, current)
+    set(rows)
+    return rows
   }
   useEffect(() => {
     reload().catch((e) => show(message(e)))
   }, [])
-  async function connect(p: Connection) {
+  useEffect(() => {
+    if (items && selected && Object.hasOwn(integrationNames, selected)) {
+      document.getElementById('connect-' + selected)?.focus({ preventScroll: false })
+    }
+  }, [!!items, selected])
+  async function run(fn: () => Promise<void>) {
     if (running.current) return
     running.current = true
-    setBusy(p.provider)
+    setBusy(true)
     show('')
+    setNotice('')
     try {
+      await fn()
+    } catch (e) {
+      show(message(e))
+    } finally {
+      running.current = false
+      setBusy(false)
+    }
+  }
+  function connect(p: Connection) {
+    return run(async () => {
       const response = await post<{ url?: string }>('integrations/' + p.provider, { action: 'connect' })
       if (response.url) {
         location.assign(response.url)
         return
       }
       await reload()
-      running.current = false
-      setBusy(undefined)
-    } catch (e) {
-      show(message(e))
-      running.current = false
-      setBusy(undefined)
-    }
+    })
   }
-  async function disconnect(p: Connection) {
-    if (running.current || !confirm(integrationNames[p.provider] + ' との接続を解除しますか？')) return
-    running.current = true
-    setBusy(p.provider)
-    show('')
-    try {
+  function disconnect(p: Connection) {
+    if (!confirm(integrationNames[p.provider] + ' との接続を解除しますか？')) return
+    void run(async () => {
       await post('integrations/' + p.provider, { action: 'disconnect' })
       await reload()
-    } catch (e) {
-      show(message(e))
-    } finally {
-      running.current = false
-      setBusy(undefined)
-    }
+    })
+  }
+  async function recheck() {
+    await run(async () => {
+      const rows = await reload()
+      const item = rows.find((p) => p.provider === guide?.provider)
+      setGuide(undefined)
+      if (item && !item.ready)
+        setNotice(integrationNames[item.provider] + ' の初期設定はまだ完了していません。')
+    })
+    // Return errors to the settings row, not behind a dialog.
+    setGuide(undefined)
   }
   return (
     <>
-      {items?.map((p) => (
-        <div className="line" key={p.provider}>
-          <div>
-            {integrationNames[p.provider]}
-            <small>
-              {p.ready ? (p.connected ? '接続済み' : '未接続') : p.connected ? '設定を確認' : '未設定'}
-            </small>
-          </div>
-          {p.ready && isOwner() && (
-            <div className="tools">
-              <Button variant="secondary" disabled={!!busy} onClick={() => connect(p)}>
-                {p.connected ? '再接続' : '接続'}
-              </Button>
-              {p.connected && (
-                <Button variant="ghost" disabled={!!busy} onClick={() => disconnect(p)}>
-                  解除
-                </Button>
+      {items
+        ?.filter((p) => !only || p.provider === only)
+        .map((p) => {
+          const ServiceIcon = serviceIcons[p.provider]
+          const StateIcon = p.ready ? (p.connected ? CheckCircle : Plugs) : WarningCircle
+          const stateColor = p.ready
+            ? p.connected
+              ? 'var(--success)'
+              : 'var(--info)'
+            : 'var(--warning)'
+          const name = integrationNames[p.provider]
+          return (
+            <div className="line flex-wrap gap-y-2 py-3" key={p.provider}>
+              <div className="flex min-w-0 items-center gap-3">
+                <ServiceIcon size={23} aria-hidden="true" />
+                <div>
+                  {name}
+                  <small className="flex! items-center gap-1.5">
+                    <StateIcon
+                      size={14}
+                      weight="fill"
+                      style={{ color: stateColor }}
+                      aria-hidden="true"
+                    />
+                    {stateText(p)}
+                  </small>
+                </div>
+              </div>
+              {isOwner() && (
+                <div className="tools flex-wrap">
+                  {p.ready ? (
+                    <>
+                      <Button
+                        id={'connect-' + p.provider}
+                        aria-label={name + (p.connected ? ' に再接続' : ' と連携する')}
+                        variant="secondary"
+                        disabled={busy}
+                        onClick={() => connect(p)}
+                      >
+                        <Plugs aria-hidden="true" />
+                        {p.connected ? '再接続' : '連携する'}
+                      </Button>
+                      {p.connected && (
+                        <Button
+                          variant="ghost"
+                          disabled={busy}
+                          aria-label={name + ' との連携を解除'}
+                          onClick={() => disconnect(p)}
+                        >
+                          解除
+                        </Button>
+                      )}
+                    </>
+                  ) : (
+                    <Button
+                      id={'connect-' + p.provider}
+                      aria-label={name + ' の' + (p.restriction ? '利用条件' : '接続設定')}
+                      variant="secondary"
+                      disabled={busy}
+                      onClick={() => setGuide(p)}
+                    >
+                      <BookOpen aria-hidden="true" />
+                      {p.restriction ? '利用条件' : '接続設定'}
+                    </Button>
+                  )}
+                </div>
               )}
             </div>
-          )}
-        </div>
-      ))}
+          )
+        })}
+      {items && !isOwner() && (
+        <p className="mt-3 text-sm">接続の変更はワークスペースの所有者が行えます。</p>
+      )}
+      {!items && !error && <p role="status">接続状況を読み込み中</p>}
       {error && <p role="alert">{error}</p>}
+      {error && !items && (
+        <Button
+          variant="secondary"
+          disabled={busy}
+          onClick={() =>
+            run(async () => {
+              await reload()
+            })
+          }
+        >
+          再読み込み
+        </Button>
+      )}
+      {notice && <p role="status">{notice}</p>}
+      {guide && <Setup item={guide} close={() => setGuide(undefined)} retry={recheck} busy={busy} />}
     </>
   )
 }

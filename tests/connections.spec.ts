@@ -1,0 +1,69 @@
+import { test, expect, type Page } from '@playwright/test'
+const drive = { provider: 'drive', ready: false, connected: false }
+async function cloud(p: Page, role = 'owner') {
+  await p.route('**/api/session', async (r) => {
+    const original = await r.fetch()
+    await r.fulfill({ json: { ...(await original.json()), storage: 'none', role } })
+  })
+}
+test('ストレージで接続手順を開き、初期設定後は Drive の認可に進む', async ({ page: p }) => {
+  await cloud(p)
+  let ready = false,
+    sent = 0
+  await p.route('**/api/integrations', (r) => r.fulfill({ json: [{ ...drive, ready }] }))
+  await p.route('**/api/integrations/drive', (r) => {
+    expect(r.request().method()).toBe('POST')
+    expect(r.request().postDataJSON()).toEqual({ action: 'connect' })
+    sent++
+    return r.fulfill({ json: { url: 'https://accounts.google.com/o/oauth2/v2/auth?client_id=ui-test' } })
+  })
+  await p.route('https://accounts.google.com/**', (r) =>
+    r.fulfill({ status: 200, body: 'Test consent screen' }),
+  )
+  await p.goto('/#/settings/storage')
+  await p.getByRole('button', { name: 'Google Drive の接続設定' }).click()
+  const dlg = p.getByRole('dialog', { name: 'Google Drive の接続設定' })
+  await expect(dlg.getByText(/\/api\/integrations\/drive\/callback/)).toBeVisible()
+  await expect(dlg.getByRole('link', { name: 'Google Drive API の設定方法' })).toHaveAttribute(
+    'href',
+    /^https:\/\/developers.google.com\//,
+  )
+  expect(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await dlg.getByRole('button', { name: '設定を再確認' }).click()
+  await expect(p.getByRole('status').filter({ hasText: 'まだ完了していません' })).toBeVisible()
+  ready = true
+  await p.getByRole('button', { name: 'Google Drive の接続設定' }).click()
+  await dlg.getByRole('button', { name: '設定を再確認' }).click()
+  await p.getByRole('button', { name: 'Google Drive と連携する' }).click()
+  await expect(p).toHaveURL('https://accounts.google.com/o/oauth2/v2/auth?client_id=ui-test')
+  expect(sent).toBe(1)
+})
+test('閲覧者には所有者の操作を表示せず、対応できる人を示す', async ({ page: p }) => {
+  await cloud(p, 'viewer')
+  await p.route('**/api/integrations', (r) => r.fulfill({ json: [{ ...drive, ready: true }] }))
+  await p.goto('/#/settings/connections')
+  await expect(p.getByText('接続の変更はワークスペースの所有者が行えます。')).toBeVisible()
+  await expect(p.getByRole('button', { name: 'Google Drive と連携する' })).toHaveCount(0)
+})
+test('連携状況の読込失敗から再試行し、対象サービスを選べる', async ({ page: p }) => {
+  await cloud(p)
+  let error = true
+  await p.route('**/api/integrations', (r) =>
+    r.fulfill(
+      error
+        ? { status: 503, json: { error: '連携情報を取得できませんでした。' } }
+        : {
+            json: [
+              { provider: 'figma', ready: true, connected: false },
+              { ...drive, ready: false },
+            ],
+          },
+    ),
+  )
+  await p.goto('/#/settings/connections?provider=figma')
+  await expect(p.getByRole('alert')).toBeVisible()
+  error = false
+  await p.getByRole('button', { name: '再読み込み' }).click()
+  await expect(p.getByRole('button', { name: 'Figma と連携する' })).toBeFocused()
+  await expect(p.getByRole('alert')).toHaveCount(0)
+})

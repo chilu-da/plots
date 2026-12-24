@@ -1,5 +1,6 @@
 import { useEffect, useState, useRef, type ReactNode, type ComponentProps } from 'react'
 import {
+  CaretLeft,
   MagnifyingGlass,
   Star,
   Trash,
@@ -48,6 +49,13 @@ export function Icon({ label, children, ...props }: ComponentProps<typeof Button
     <Button type="button" variant="ghost" size="icon" title={label} aria-label={label} {...props}>
       {children}
     </Button>
+  )
+}
+export function BackLink({ href, label }: { href: string; label: string }) {
+  return (
+    <a className="back" href={href} aria-label={label} title={label}>
+      <CaretLeft size={20} aria-hidden="true" />
+    </a>
   )
 }
 export function Heading({ title, children }: { title: string; children?: ReactNode }) {
