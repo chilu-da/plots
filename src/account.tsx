@@ -57,19 +57,41 @@ export function Login({ error }: { error: unknown }) {
   const [mode, setMode] = useState<keyof typeof labels>()
   const [status, setStatus] = useState('')
   const [busy, setBusy] = useState(false)
+  const [googleLogin, setGoogleLogin] = useState<() => Promise<void>>()
   useEffect(() => {
     fetch('/auth/status', { redirect: 'error' })
       .then((r) => r.json())
       .then(set)
       .catch(() => set({ enabled: false }))
   }, [])
+  useEffect(() => {
+    if (!options?.firebase) return
+    let active = true
+    const config = options.firebase
+    // Initialize Firebase's popup resolver before the click needs user activation.
+    import('./firebase-auth')
+      .then((auth) => auth.prepareGoogleLogin(config))
+      .then((login) => {
+        if (active) setGoogleLogin(() => login)
+      })
+      .catch(() => {
+        if (active) setStatus('Google ログインの準備に失敗しました。ページを再読み込みしてください。')
+      })
+    return () => {
+      active = false
+    }
+  }, [options?.firebase])
   function failure(error: unknown) {
     const code = (error as { code?: string })?.code
     if (code === 'auth/email-already-in-use') return 'このメールアドレスは登録済みです。'
     if (code === 'auth/too-many-requests') return 'しばらく時間をおいて再試行してください。'
     if (code === 'auth/invalid-credential') return 'メールアドレスかパスワードを確認してください。'
+    if (code === 'auth/popup-blocked') return 'このサイトのポップアップを許可してから再試行してください。'
     if (code === 'auth/popup-closed-by-user') return ''
-    return error instanceof Problem ? error.message : 'ログインサービスに接続できませんでした。'
+    if (error instanceof Problem) return error.message
+    if (code && /^auth\/[a-z-]+$/.test(code))
+      return 'ログインサービスに接続できませんでした。 (' + code + ')'
+    return 'ログインサービスに接続できませんでした。'
   }
   return (
     <main className="login">
@@ -88,12 +110,13 @@ export function Login({ error }: { error: unknown }) {
             <>
               <Button
                 variant="outline"
-                disabled={busy}
+                disabled={busy || !googleLogin}
                 onClick={async () => {
+                  if (!googleLogin) return
                   setBusy(true)
                   setStatus('')
                   try {
-                    await (await import('./firebase-auth')).googleLogin(options.firebase!)
+                    await googleLogin()
                   } catch (e) {
                     setStatus(failure(e))
                   } finally {

@@ -1,12 +1,13 @@
 import { getApps, initializeApp, type FirebaseOptions } from 'firebase/app'
 import {
   createUserWithEmailAndPassword,
+  browserPopupRedirectResolver,
   getAuth,
   GoogleAuthProvider,
+  initializeAuth,
   inMemoryPersistence,
   sendEmailVerification,
   sendPasswordResetEmail,
-  setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -15,8 +16,12 @@ import {
 import { problem } from './data'
 
 function auth(config: FirebaseOptions) {
-  const app = getApps().find((a) => a.name === 'plot') || initializeApp(config, 'plot')
-  return getAuth(app)
+  const existing = getApps().find((app) => app.name === 'plot')
+  if (existing) return getAuth(existing)
+  return initializeAuth(initializeApp(config, 'plot'), {
+    persistence: inMemoryPersistence,
+    popupRedirectResolver: browserPopupRedirectResolver,
+  })
 }
 async function finish(user: User) {
   const response = await fetch('/auth/firebase/session', {
@@ -28,14 +33,16 @@ async function finish(user: User) {
   if (!response.ok) problem('本人確認済みのアカウントでログインしてください。')
   location.replace('/')
 }
-export async function googleLogin(config: FirebaseOptions) {
+export async function prepareGoogleLogin(config: FirebaseOptions) {
   const client = auth(config)
-  await setPersistence(client, inMemoryPersistence)
-  const { user } = await signInWithPopup(client, new GoogleAuthProvider())
-  try {
-    await finish(user)
-  } finally {
-    await signOut(client)
+  await client.authStateReady()
+  return async () => {
+    const { user } = await signInWithPopup(client, new GoogleAuthProvider())
+    try {
+      await finish(user)
+    } finally {
+      await signOut(client)
+    }
   }
 }
 export async function emailLogin(
@@ -45,7 +52,6 @@ export async function emailLogin(
   password: string,
 ) {
   const client = auth(config)
-  await setPersistence(client, inMemoryPersistence)
   if (mode === 'reset') {
     await sendPasswordResetEmail(client, email).catch((e) => {
       if (e?.code !== 'auth/user-not-found') throw e
