@@ -271,15 +271,12 @@ nav a:hover {
   color: var(--foreground);
   font-weight: 500;
 }
-nav a[aria-current]::after {
-  content: '';
-  position: absolute;
-  bottom: 0;
-  left: 0.25rem;
-  right: 0.25rem;
-  height: 3px;
-  background: var(--brand);
-  border-radius: 3px;
+nav a[aria-current] {
+  font-weight: 650;
+}
+.subnav a[aria-current] {
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
 }
 .subnav {
   overflow: auto;
@@ -379,7 +376,6 @@ main {
 }
 .switch [aria-pressed='true'] {
   background: var(--muted);
-  box-shadow: inset 0 -2px 0 var(--muted-foreground);
 }
 .search {
   position: relative;
@@ -639,9 +635,6 @@ form textarea {
   background: var(--background);
   border: 1px solid var(--border);
 }
-.sticky {
-  background: color-mix(in srgb, var(--warning) 21%, var(--background));
-}
 .box,
 .circle {
   border: 2px solid var(--foreground);
@@ -865,9 +858,6 @@ header {
 }
 .shell.expanded aside {
   border-right: 1px solid var(--border);
-}
-.side a[aria-current]::after {
-  content: none;
 }
 .side a[aria-current] {
   background: var(--muted);
@@ -1125,8 +1115,7 @@ header {
 .app-header .topnav {
   gap: 0.2rem;
   padding: 0.2rem;
-  border-radius: var(--radius-control);
-  background: var(--card);
+  background: var(--background);
 }
 .app-header .topnav a {
   gap: 0.4rem;
@@ -1135,14 +1124,7 @@ header {
 }
 .topnav a[aria-current],
 .settings-group .line:hover {
-  background: color-mix(in srgb, var(--area-color) 22%, var(--background));
-}
-.topnav a[aria-current]::after {
-  background: color-mix(in srgb, var(--area-color) 50%, var(--foreground));
-  left: 24%;
-  right: 24%;
-  bottom: 0.15rem;
-  height: 2px;
+  background: var(--muted);
 }
 .topnav a[data-area] svg,
 .settings-group .setting-name svg {
@@ -1169,7 +1151,6 @@ header {
   height: 1.25rem;
   padding: 0.55rem;
   border-radius: var(--radius-control);
-  background: color-mix(in srgb, var(--area-color) 24%, var(--background));
 }
 .projects .name > svg,
 .projectGrid .name > svg {
@@ -1251,7 +1232,7 @@ header {
   font-family: inherit;
 }
 .file:has(.name[aria-expanded='true']) {
-  background: color-mix(in srgb, var(--brand) 16%, var(--background));
+  background: var(--muted);
 }
 @container (max-width: 44rem) {
   .split-view.has-detail {
@@ -1293,28 +1274,16 @@ header {
   }
 }
 
-/* Color identifies the active workspace and actionable rows; the reading canvas stays neutral. */
+/* Area colors identify symbols, not whole frames. */
 .app-header[data-area] {
-  background: color-mix(in srgb, var(--area-color, var(--brand)) 14%, var(--background));
-  border-block-end-color: color-mix(in srgb, var(--area-color, var(--brand)) 30%, var(--border));
-}
-.app-header[data-area] .topnav {
-  background: color-mix(in srgb, var(--area-color, var(--brand)) 8%, var(--background));
-}
-.app-header .topnav a[aria-current] {
-  background: color-mix(in srgb, var(--area-color) 46%, var(--background));
-  color: var(--foreground);
+  background: var(--background);
 }
 main[data-area] .bar {
   padding-block: 0.65rem;
-  border-bottom: 1px solid color-mix(in srgb, var(--area-color, var(--brand)) 45%, var(--border));
-}
-main[data-area] .bar [data-variant='default'] {
-  background: color-mix(in srgb, var(--area-color, var(--brand)) 80%, var(--background));
-  color: var(--neutral-900);
+  border-bottom: 1px solid var(--border);
 }
 .settings-group .line:focus-visible {
-  background: color-mix(in srgb, var(--area-color) 15%, var(--background));
+  background: var(--muted);
 }
 @media (max-width: 500px) {
   .app-header[data-frame='project'] .topnav {
@@ -1333,8 +1302,5 @@ main[data-area] .bar [data-variant='default'] {
     padding: 0.3rem 0.08rem;
     font-size: 0.83rem;
     line-height: 1.2;
-  }
-  .app-header[data-frame='project'] .topnav a[aria-current]::after {
-    bottom: 0.04rem;
   }
 }
