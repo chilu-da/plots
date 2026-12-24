@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import {
   ArrowClockwise,
   ArrowSquareOut,
-  BookOpen,
+  GearSix,
+  CaretRight,
   CheckCircle,
   Cloud,
   FigmaLogo,
@@ -12,7 +13,7 @@ import {
   WarningCircle,
 } from '@phosphor-icons/react'
 import { api, isOwner, message, post, session } from './data'
-import { Button, Modal } from './ui'
+import { Button } from './ui'
 export const integrationNames = {
   github: 'GitHub',
   figma: 'Figma',
@@ -24,6 +25,8 @@ export type Connection = {
   provider: Provider
   ready: boolean
   connected: boolean
+  access?: 'public-read'
+  selectionSetup?: 'figma-projects'
   restriction?: 'local' | 'personal'
 }
 const serviceIcons = { github: GithubLogo, figma: FigmaLogo, cloudflare: Cloud, drive: GoogleDriveLogo }
@@ -37,8 +40,9 @@ const setup = {
   figma: {
     url: 'https://developers.figma.com/docs/rest-api/oauth-apps/',
     name: 'Figma のアプリ登録方法',
-    instruction: 'Figma の OAuth アプリに次のリダイレクト URL と file_content:read 権限を設定します。',
-    variables: 'FIGMA_CLIENT_ID、FIGMA_CLIENT_SECRET',
+    instruction:
+      'Figma の OAuth アプリに次のリダイレクト URL と file_content:read を登録します。プロジェクトを選ぶには folder_metadata:read、チーム内で一覧表示する場合は private OAuth と folders:read が必要です。',
+    variables: 'FIGMA_CLIENT_ID、FIGMA_CLIENT_SECRET、FIGMA_PROJECT_IDS または FIGMA_TEAM_IDS',
   },
   cloudflare: {
     url: 'https://developers.cloudflare.com/fundamentals/oauth/',
@@ -51,26 +55,17 @@ const setup = {
     name: 'Google Drive API の設定方法',
     instruction:
       'Google Cloud で Drive API を有効にし、ウェブアプリ用の OAuth クライアントに次のリダイレクト URL を登録します。',
-    variables: 'DRIVE_CLIENT_ID、DRIVE_CLIENT_SECRET、DRIVE_TIER（standard）',
+    variables:
+      'DRIVE_CLIENT_ID、DRIVE_CLIENT_SECRET、DRIVE_TIER（standard）。既存ファイルの選択には DRIVE_PICKER_API_KEY、DRIVE_PROJECT_NUMBER',
   },
 } as const
 
-function Setup({
-  item,
-  close,
-  retry,
-  busy,
-}: {
-  item: Connection
-  close: () => void
-  retry: () => Promise<void>
-  busy: boolean
-}) {
+function Setup({ item, retry, busy }: { item: Connection; retry: () => Promise<void>; busy: boolean }) {
   const p = item.provider
   const details = setup[p]
   const repo = 'https://github.com/chilu-da/plots/blob/main/docs/cloud.md'
   return (
-    <Modal title={integrationNames[p] + ' の接続設定'} close={close} busy={busy}>
+    <section aria-label={integrationNames[p] + ' の接続設定'} className="space-y-3">
       {item.restriction === 'local' ? (
         <>
           <p>ローカル版は外部サービスに接続しません。接続するにはクラウド版を開いてください。</p>
@@ -113,7 +108,7 @@ function Setup({
           </Button>
         </>
       )}
-    </Modal>
+    </section>
   )
 }
 function stateText(p: Connection) {
@@ -124,7 +119,14 @@ function stateText(p: Connection) {
 export function IntegrationSettings({ only }: { only?: Provider }) {
   const [items, set] = useState<Connection[]>()
   const [busy, setBusy] = useState(false)
-  const [guide, setGuide] = useState<Connection>()
+  const parts = location.hash.split('?')[0].split('/')
+  const deep = parts[3]
+  const visibleProvider =
+    only || (deep && Object.hasOwn(integrationNames, deep) ? (deep as Provider) : undefined)
+  const parentSection = parts[2] === 'storage' ? 'storage' : 'connections'
+  const isDetail = !!deep
+  const guide = items?.find((i) => i.provider === visibleProvider && !i.ready && isDetail)
+  const route = (p: Provider) => '#/settings/' + parentSection + '/' + p
   const [notice, setNotice] = useState('')
   const running = useRef(false)
   const query = new URLSearchParams(location.hash.split('?')[1])
@@ -188,17 +190,15 @@ export function IntegrationSettings({ only }: { only?: Provider }) {
     await run(async () => {
       const rows = await reload()
       const item = rows.find((p) => p.provider === guide?.provider)
-      setGuide(undefined)
       if (item && !item.ready)
         setNotice(integrationNames[item.provider] + ' の初期設定はまだ完了していません。')
     })
     // Return errors to the settings row, not behind a dialog.
-    setGuide(undefined)
   }
   return (
     <>
       {items
-        ?.filter((p) => !only || p.provider === only)
+        ?.filter((p) => !visibleProvider || p.provider === visibleProvider)
         .map((p) => {
           const ServiceIcon = serviceIcons[p.provider]
           const StateIcon = p.ready ? (p.connected ? CheckCircle : Plugs) : WarningCircle
@@ -222,12 +222,25 @@ export function IntegrationSettings({ only }: { only?: Provider }) {
                       aria-hidden="true"
                     />
                     {stateText(p)}
+                    {p.access === 'public-read' ? ' · 公開リポジトリの読み取り' : ''}
                   </small>
                 </div>
               </div>
               {isOwner() && (
                 <div className="tools flex-wrap">
-                  {p.ready ? (
+                  {!isDetail ? (
+                    <Button asChild variant="secondary">
+                      <a
+                        id={'connect-' + p.provider}
+                        href={route(p.provider)}
+                        aria-label={name + ' の接続設定'}
+                      >
+                        <GearSix />
+                        接続設定
+                        <CaretRight />
+                      </a>
+                    </Button>
+                  ) : p.ready ? (
                     <>
                       <Button
                         id={'connect-' + p.provider}
@@ -250,18 +263,7 @@ export function IntegrationSettings({ only }: { only?: Provider }) {
                         </Button>
                       )}
                     </>
-                  ) : (
-                    <Button
-                      id={'connect-' + p.provider}
-                      aria-label={name + ' の' + (p.restriction ? '利用条件' : '接続設定')}
-                      variant="secondary"
-                      disabled={busy}
-                      onClick={() => setGuide(p)}
-                    >
-                      <BookOpen aria-hidden="true" />
-                      {p.restriction ? '利用条件' : '接続設定'}
-                    </Button>
-                  )}
+                  ) : null}
                 </div>
               )}
             </div>
@@ -286,7 +288,22 @@ export function IntegrationSettings({ only }: { only?: Provider }) {
         </Button>
       )}
       {notice && <p role="status">{notice}</p>}
-      {guide && <Setup item={guide} close={() => setGuide(undefined)} retry={recheck} busy={busy} />}
+      {isDetail &&
+        visibleProvider === 'figma' &&
+        items?.some((i) => i.provider === 'figma' && i.selectionSetup === 'figma-projects') && (
+          <p>
+            プロジェクト一覧を使うには、Plotの運営者が対象を登録する必要があります。
+            <a
+              className="underline"
+              href="https://github.com/chilu-da/plots/blob/main/docs/cloud.md#プロジェクトから連携する"
+              target="_blank"
+              rel="noreferrer"
+            >
+              プロジェクト候補の設定方法
+            </a>
+          </p>
+        )}
+      {guide && isOwner() && <Setup item={guide} retry={recheck} busy={busy} />}
     </>
   )
 }

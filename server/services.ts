@@ -23,22 +23,46 @@ async function client(c: Context, item: Entry) {
   const k = c.keys,
     p = item.provider,
     t = item.target!
-  const credential = await serviceCredential(c, p === 'github' || p === 'figma' ? p : 'cloudflare')
+  const credential = await serviceCredential(
+    c,
+    p === 'github' || p === 'figma' || p === 'drive' ? p : 'cloudflare',
+  )
   const key =
     credential?.token ||
-    (p === 'github' ? k.GITHUB_TOKEN : p === 'figma' ? k.FIGMA_TOKEN : k.CF_API_TOKEN)
+    (p === 'github'
+      ? k.GITHUB_TOKEN
+      : p === 'figma'
+        ? k.FIGMA_TOKEN
+        : p === 'drive'
+          ? undefined
+          : k.CF_API_TOKEN)
   const account = credential?.account || k.CF_ACCOUNT
-  if (!key || (!['github', 'figma'].includes(p!) && !account)) fail(503, '未接続です。')
+  if (!key || (!['github', 'figma', 'drive'].includes(p!) && !account)) fail(503, '未接続です。')
   const base =
     p === 'github'
       ? 'https://api.github.com/repos/' + t
-      : p === 'figma'
-        ? 'https://api.figma.com/v1/files/' + new URL(t).pathname.split('/')[2]
-        : 'https://api.cloudflare.com/client/v4/accounts/' +
-          account +
-          (p === 'pages' ? '/pages/projects/' : '/workers/scripts/') +
-          t
-  return async (path: string, method = 'GET', body?: unknown) => {
+      : p === 'drive'
+        ? 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(t)
+        : p === 'figma'
+          ? t.startsWith('https://www.figma.com/files/project/')
+            ? 'https://api.figma.com/v2/folders/' + t.split('/').pop()
+            : 'https://api.figma.com/v1/files/' + new URL(t).pathname.split('/')[2]
+          : 'https://api.cloudflare.com/client/v4/accounts/' +
+            account +
+            (p === 'pages' ? '/pages/projects/' : '/workers/scripts/') +
+            t
+  if (p === 'github' && credential?.publicOnly) {
+    const res = await fetch(base, {
+      redirect: 'manual',
+      headers: { 'User-Agent': 'Plot', Authorization: 'Bearer ' + key },
+    })
+    if (!res.ok || ((await res.json()) as { private?: boolean }).private !== false)
+      fail(403, '公開リポジトリのみ参照できます。')
+  }
+  const readOnly = !!credential?.publicOnly
+  const request = async (path: string, method = 'GET', body?: unknown) => {
+    if (p === 'github' && credential?.publicOnly && method !== 'GET')
+      fail(403, 'このGitHub連携は読み取り専用です。')
     const options: RequestInit = {
       method,
       redirect: 'manual',
@@ -68,6 +92,13 @@ async function client(c: Context, item: Entry) {
     }
     if (res.status === 429 || (res.headers.get('x-ratelimit-remaining') === '0' && !res.ok))
       fail(429, 'API の利用上限に達しました。制限の解除後に再試行してください。')
+    if (p === 'github' && method === 'GET' && path.startsWith('/commits?') && res.status === 409) {
+      const error = (await res
+        .clone()
+        .json()
+        .catch(() => null)) as { message?: string } | null
+      if (error?.message === 'Git Repository is empty.') return []
+    }
     if (!res.ok)
       fail(
         502,
@@ -79,6 +110,7 @@ async function client(c: Context, item: Entry) {
     if (data?.success === false) fail(502, '連携先で処理できませんでした。')
     return data
   }
+  return Object.assign(request, { readOnly })
 }
 type Api = Awaited<ReturnType<typeof client>>
 async function checks(call: Api, sha: string) {
@@ -107,8 +139,8 @@ export async function inspect(c: Context, id: string): Promise<Remote[]> {
     )
     for (const pr of pulls) {
       const [summary, reviews] = await Promise.all([
-        checks(call, pr.head.sha),
-        call('/pulls/' + pr.number + '/reviews'),
+        checks(call, pr.head.sha).catch(() => 'チェック取得不可'),
+        call('/pulls/' + pr.number + '/reviews').catch(() => []),
       ])
       rows.push({
         type: 'PR',
@@ -122,13 +154,17 @@ export async function inspect(c: Context, id: string): Promise<Remote[]> {
         state: pr.merged_at ? 'マージ済み' : pr.state === 'open' ? '未マージ' : 'クローズ',
         date: pr.merged_at || undefined,
         checks: [summary, ...reviews.map((r: { state: string }) => r.state)].join('、レビュー'),
-        action: pr.state === 'open' && !pr.draft ? 'merge' : undefined,
+        action:
+          !call.readOnly && pr.state === 'open' && !pr.draft && summary !== 'チェック取得不可'
+            ? 'merge'
+            : undefined,
       })
     }
     for (const i of issues)
       if (!i.pull_request)
         rows.push({
           type: 'Issue',
+          id: String(i.number),
           label: '#' + i.number + ' ' + i.title,
           url: i.html_url,
           state: i.state,
@@ -142,6 +178,37 @@ export async function inspect(c: Context, id: string): Promise<Remote[]> {
         sha: r.sha,
         date: r.commit.author.date,
       })
+  } else if (item.provider === 'drive') {
+    const f = await call('?fields=id,name,mimeType,modifiedTime,size,trashed,webViewLink')
+    if (f.trashed) fail(404, 'このファイルはGoogle Driveのゴミ箱にあります。')
+    rows.push({
+      type: f.mimeType === 'application/vnd.google-apps.folder' ? 'フォルダ' : 'ファイル',
+      label: f.name,
+      date: f.modifiedTime,
+      state: f.size ? f.size + ' B' : undefined,
+      url: f.webViewLink,
+    })
+  } else if (
+    item.provider === 'figma' &&
+    item.target!.startsWith('https://www.figma.com/files/project/')
+  ) {
+    const folder = await call('/meta')
+    rows.push({
+      type: 'プロジェクト',
+      label: folder.name,
+      date: folder.updated_at,
+      state: typeof folder.file_count === 'number' ? folder.file_count + 'ファイル' : undefined,
+    })
+    if (c.keys.FIGMA_TEAM_IDS) {
+      const files = await call('/files')
+      for (const f of (files.files || []).slice(0, 100))
+        rows.push({
+          type: 'デザイン',
+          label: f.name,
+          url: 'https://www.figma.com/design/' + encodeURIComponent(f.key),
+          date: f.last_modified,
+        })
+    }
   } else if (item.provider === 'figma') {
     const key = item.target!
     const cache = await sql(
@@ -205,6 +272,7 @@ export async function execute(c: Context, id: string, body: unknown) {
     .parse(body)
   if (a.version !== item.version) fail(409, '連携先が変更されました。')
   const call = await client(c, item)
+  if (call.readOnly) fail(403, 'このGitHub連携は読み取り専用です。')
   if (a.action === 'merge' && item.provider === 'github') {
     const pr = await call('/pulls/' + a.id)
     if (
@@ -243,4 +311,47 @@ export async function execute(c: Context, id: string, body: unknown) {
     .bind(outcome, c.workspace, a.op)
     .run()
   return { outcome }
+}
+
+export async function inspectDetail(c: Context, id: string, kind?: string, ref?: string) {
+  const i = await target(c, id)
+  if (i.provider !== 'github') fail(400, 'GitHubの連携先を選んでください。')
+  const type = z.enum(['PR', 'Issue', 'ブランチ', 'コミット']).parse(kind)
+  const key = z.string().max(255).min(1).parse(ref)
+  const call = await client(c, i)
+  if (type === 'PR' || type === 'Issue') {
+    if (!/^[1-9]\d{0,10}$/.test(key)) fail(400, '番号を確認してください。')
+    const row = await call((type === 'PR' ? '/pulls/' : '/issues/') + key)
+    const facts: [string, string][] = [
+      ['状態', row.merged_at ? 'マージ済み' : row.state === 'open' ? 'オープン' : 'クローズ'],
+    ]
+    if (row.user?.login) facts.push(['作成者', row.user.login])
+    if (row.base?.ref && row.head?.ref) facts.push(['ブランチ', row.head.ref + ' → ' + row.base.ref])
+    return { title: row.title, body: String(row.body || '').slice(0, 16000), facts }
+  }
+  if (type === 'コミット') {
+    if (!/^[a-f0-9]{40}$/i.test(key)) fail(400, 'コミットを選び直してください。')
+    const row = await call('/commits/' + key)
+    return {
+      title: row.commit.message.split('\n')[0],
+      body: row.commit.message.split('\n').slice(1).join('\n').trim(),
+      facts: [
+        ['SHA', row.sha],
+        ['作成者', row.commit.author?.name || '−'],
+        ['変更', `+${row.stats?.additions || 0} / −${row.stats?.deletions || 0}`],
+      ],
+      files: (row.files || []).slice(0, 100).map((x: { filename: string }) => x.filename),
+    }
+  }
+  if (key === '.' || key === '..' || /[\u0000-\u001f]/.test(key))
+    fail(400, 'ブランチを選び直してください。')
+  const row = await call('/branches/' + encodeURIComponent(key))
+  return {
+    title: row.name,
+    body: row.commit?.commit?.message,
+    facts: [
+      ['先頭のコミット', row.commit?.sha],
+      ['ブランチ保護', row.protected ? 'あり' : 'なし'],
+    ],
+  }
 }

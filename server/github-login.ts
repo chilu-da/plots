@@ -124,6 +124,14 @@ export function githubLoginRoutes<E extends GitHubLoginEnv>(
     return c.redirect('https://github.com/login/oauth/authorize?' + params)
   })
   app.get('/auth/github/callback', async (c) => {
+    // Reuse the registered callback, not the login grant. The separate resource flow binds its own PKCE/state to the current workspace and owner.
+    if (c.req.query('state')?.startsWith('resource-')) {
+      const src = new URL(c.req.url)
+      const dest = new URL('/api/integrations/github/callback', src)
+      for (const k of ['state', 'code', 'error'])
+        if (src.searchParams.has(k)) dest.searchParams.set(k, src.searchParams.get(k)!)
+      return c.redirect(dest.pathname + dest.search, 303)
+    }
     if (
       !c.env.WORKSPACE ||
       !githubLoginEnabled(c.env) ||

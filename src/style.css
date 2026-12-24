@@ -1064,7 +1064,277 @@ header {
   fill: #fff;
 }
 @media (forced-colors: active) {
-  .login-github-mark, .dark .login-github-mark {
+  .login-github-mark,
+  .dark .login-github-mark {
     fill: ButtonText;
+  }
+}
+
+/* The header's middle slot belongs to the current frame, not to its parent. */
+.app-header {
+  grid-template-columns: minmax(0, 1fr) auto minmax(6rem, 1fr);
+}
+.app-header[data-frame='settings'] {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.frame-title {
+  font-size: clamp(1rem, 1.8vw, 1.28rem);
+  font-weight: 550;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.app-header .brand {
+  min-width: 0;
+  gap: 0.65rem;
+}
+.sidebar-brand {
+  display: block;
+  width: fit-content;
+  padding: 1.7rem 1.5rem 0;
+}
+.sidebar-brand + .side {
+  padding-top: 1rem;
+}
+.topnav {
+  min-width: 0;
+  max-width: 100%;
+}
+[data-area='overview'],
+[data-area='projects'],
+[data-area='appearance'],
+[data-area='account'] {
+  --area-color: var(--brand);
+}
+[data-area='notes'],
+[data-area='connections'],
+[data-area='backup'] {
+  --area-color: var(--brand-secondary);
+}
+[data-area='files'],
+[data-area='storage'],
+[data-area='audit'] {
+  --area-color: var(--warning);
+}
+[data-area='tasks'],
+[data-area='permissions'],
+[data-area='sync'] {
+  --area-color: var(--success);
+}
+.app-header .topnav {
+  gap: 0.2rem;
+  padding: 0.2rem;
+  border-radius: var(--radius-control);
+  background: var(--card);
+}
+.app-header .topnav a {
+  gap: 0.4rem;
+  padding: 0 clamp(0.4rem, 1vw, 1rem);
+  border-radius: calc(var(--radius-control) - 2px);
+}
+.topnav a[aria-current],
+.settings-group .line:hover {
+  background: color-mix(in srgb, var(--area-color) 22%, var(--background));
+}
+.topnav a[aria-current]::after {
+  background: color-mix(in srgb, var(--area-color) 50%, var(--foreground));
+  left: 24%;
+  right: 24%;
+  bottom: 0.15rem;
+  height: 2px;
+}
+.topnav a[data-area] svg,
+.settings-group .setting-name svg {
+  color: color-mix(in srgb, var(--area-color) 52%, var(--foreground));
+}
+.topnav a:focus-visible {
+  outline-offset: -2px;
+}
+.settings-group {
+  margin-block: 0 2.5rem;
+}
+.settings-group h2 {
+  margin-block-end: 0.45rem;
+}
+.settings-group .line {
+  padding: 0.65rem 0.6rem;
+}
+.settings-group .setting-name {
+  gap: 0.9rem;
+}
+.settings-group .setting-name svg {
+  box-sizing: content-box;
+  width: 1.25rem;
+  height: 1.25rem;
+  padding: 0.55rem;
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--area-color) 24%, var(--background));
+}
+.projects .name > svg,
+.projectGrid .name > svg {
+  color: var(--ring);
+}
+.state-mark[data-tone]:not([data-tone='neutral']) {
+  width: fit-content;
+  padding: 0.15rem 0.58rem;
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--status-color) 16%, var(--background));
+}
+.state-mark[data-tone='active'] {
+  --status-color: var(--brand);
+}
+.state-mark[data-tone='done'] {
+  --status-color: var(--success);
+}
+.state-mark[data-tone='hold'] {
+  --status-color: var(--warning);
+}
+.split-view {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  min-width: 0;
+}
+.split-view.has-detail {
+  grid-template-columns: minmax(0, 1.4fr) minmax(18rem, 1fr);
+  gap: clamp(1rem, 3vw, 2.5rem);
+}
+.split-primary,
+.split-detail {
+  min-width: 0;
+}
+.split-detail {
+  position: sticky;
+  top: 1rem;
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--background);
+  padding: 0 0 1rem clamp(1rem, 2vw, 1.75rem);
+  border-inline-start: 1px solid var(--border);
+}
+.shell.expanded .split-detail {
+  border-inline-end: 0;
+}
+.detail-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding-block-end: 0.6rem;
+}
+.detail-bar h2 {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.detail-content {
+  display: grid;
+  gap: 1.1rem;
+}
+.detail-content > * {
+  min-width: 0;
+}
+.detail-content img {
+  max-width: 100%;
+  max-height: 65dvh;
+  object-fit: contain;
+}
+.preview-text {
+  padding: 1rem;
+  background: var(--card);
+  border-radius: var(--radius-control);
+  font-size: 0.9375rem;
+}
+.preview-text pre {
+  margin: 0;
+  font-family: inherit;
+}
+.file:has(.name[aria-expanded='true']) {
+  background: color-mix(in srgb, var(--brand) 16%, var(--background));
+}
+@container (max-width: 44rem) {
+  .split-view.has-detail {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .split-view.has-detail > .split-primary {
+    display: none;
+  }
+  .split-detail {
+    position: static;
+    max-height: none;
+    overscroll-behavior: auto;
+    overflow: visible;
+    border: none;
+    padding: 0;
+  }
+}
+@media (max-width: 820px) {
+  .app-header {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .app-header .topnav {
+    justify-content: space-between;
+    overflow-x: auto;
+    padding: 0.15rem 0.2rem;
+  }
+  .app-header .topnav a {
+    padding-inline: 0.45rem;
+  }
+  .app-header[data-frame='settings'] {
+    padding-bottom: 0.85rem;
+  }
+}
+@media (forced-colors: active) {
+  .topnav a[aria-current] {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+}
+
+/* Color identifies the active workspace and actionable rows; the reading canvas stays neutral. */
+.app-header[data-area] {
+  background: color-mix(in srgb, var(--area-color, var(--brand)) 14%, var(--background));
+  border-block-end-color: color-mix(in srgb, var(--area-color, var(--brand)) 30%, var(--border));
+}
+.app-header[data-area] .topnav {
+  background: color-mix(in srgb, var(--area-color, var(--brand)) 8%, var(--background));
+}
+.app-header .topnav a[aria-current] {
+  background: color-mix(in srgb, var(--area-color) 46%, var(--background));
+  color: var(--foreground);
+}
+main[data-area] .bar {
+  padding-block: 0.65rem;
+  border-bottom: 1px solid color-mix(in srgb, var(--area-color, var(--brand)) 45%, var(--border));
+}
+main[data-area] .bar [data-variant='default'] {
+  background: color-mix(in srgb, var(--area-color, var(--brand)) 80%, var(--background));
+  color: var(--neutral-900);
+}
+.settings-group .line:focus-visible {
+  background: color-mix(in srgb, var(--area-color) 15%, var(--background));
+}
+@media (max-width: 500px) {
+  .app-header[data-frame='project'] .topnav {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 0;
+    padding: 0.15rem 0.1rem;
+  }
+  .app-header[data-frame='project'] .topnav a {
+    flex-direction: column;
+    justify-content: center;
+    gap: 0.18rem;
+    min-height: 48px;
+    white-space: normal;
+    text-align: center;
+    padding: 0.3rem 0.08rem;
+    font-size: 0.83rem;
+    line-height: 1.2;
+  }
+  .app-header[data-frame='project'] .topnav a[aria-current]::after {
+    bottom: 0.04rem;
   }
 }

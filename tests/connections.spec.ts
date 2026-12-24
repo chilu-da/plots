@@ -21,8 +21,8 @@ test('ストレージで接続手順を開き、初期設定後は Drive の認�
     r.fulfill({ status: 200, body: 'Test consent screen' }),
   )
   await p.goto('/#/settings/storage')
-  await p.getByRole('button', { name: 'Google Drive の接続設定' }).click()
-  const dlg = p.getByRole('dialog', { name: 'Google Drive の接続設定' })
+  await p.getByRole('link', { name: 'Google Drive の接続設定' }).click()
+  const dlg = p.getByRole('region', { name: 'Google Drive の接続設定' })
   await expect(dlg.getByText(/\/api\/integrations\/drive\/callback/)).toBeVisible()
   await expect(dlg.getByRole('link', { name: 'Google Drive API の設定方法' })).toHaveAttribute(
     'href',
@@ -32,7 +32,6 @@ test('ストレージで接続手順を開き、初期設定後は Drive の認�
   await dlg.getByRole('button', { name: '設定を再確認' }).click()
   await expect(p.getByRole('status').filter({ hasText: 'まだ完了していません' })).toBeVisible()
   ready = true
-  await p.getByRole('button', { name: 'Google Drive の接続設定' }).click()
   await dlg.getByRole('button', { name: '設定を再確認' }).click()
   await p.getByRole('button', { name: 'Google Drive と連携する' }).click()
   await expect(p).toHaveURL('https://accounts.google.com/o/oauth2/v2/auth?client_id=ui-test')
@@ -64,6 +63,6 @@ test('連携状況の読込失敗から再試行し、対象サービスを選�
   await expect(p.getByRole('alert')).toBeVisible()
   error = false
   await p.getByRole('button', { name: '再読み込み' }).click()
-  await expect(p.getByRole('button', { name: 'Figma と連携する' })).toBeFocused()
+  await expect(p.getByRole('link', { name: 'Figma の接続設定' })).toBeFocused()
   await expect(p.getByRole('alert')).toHaveCount(0)
 })

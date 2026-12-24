@@ -1,10 +1,11 @@
+import { listResources, selectedDriveFile } from './resources.ts'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
 import { CHUNK, editSchema, idSchema, hashSchema, maxBytes, type Session } from '../shared/model.ts'
 import { blobInfo, changes, commit, fail, owner, sql, writable, type Context } from './store.ts'
-import { inspect, execute } from './services.ts'
+import { inspect, execute, inspectDetail } from './services.ts'
 import { accountRoutes, type AuthContext } from './accounts.ts'
 import { connectedDrive, connectionStatus, integrationRoutes } from './integrations.ts'
 
@@ -60,9 +61,7 @@ export function api<E extends object>(auth: (req: Request, env: E) => Promise<Co
     const status = (await connectionStatus(s))
       .filter((p) => p.connected && p.ready)
       .map((p) => p.provider)
-    const connections = status.flatMap((p) =>
-      p === 'cloudflare' ? ['pages', 'worker'] : p === 'drive' ? [] : [p],
-    )
+    const connections = status.flatMap((p) => (p === 'cloudflare' ? ['pages', 'worker'] : [p]))
     const replica = await s.db
       .prepare('SELECT generation FROM replica WHERE id=?')
       .bind(1)
@@ -173,6 +172,31 @@ export function api<E extends object>(auth: (req: Request, env: E) => Promise<Co
       ).run()
     return c.json({ next, done: !!location && next === size })
   })
+  app.get('/api/drive-picker/config', async (c) => {
+    const s = c.var.session
+    owner(s)
+    const k = s.keys
+    return c.json(
+      !s.local && k.DRIVE_PICKER_API_KEY && k.DRIVE_PROJECT_NUMBER && k.DRIVE_CLIENT_ID
+        ? {
+            apiKey: k.DRIVE_PICKER_API_KEY,
+            project: k.DRIVE_PROJECT_NUMBER,
+            clientId: k.DRIVE_CLIENT_ID,
+          }
+        : null,
+    )
+  })
+  app.get('/api/drive-picker/file/:id', async (c) =>
+    c.json(await selectedDriveFile(c.var.session, c.req.param('id'))),
+  )
+  app.get('/api/resources/:provider', async (c) =>
+    c.json(await listResources(c.var.session, c.req.param('provider'), c.req.query('cursor'))),
+  )
+  app.get('/api/services/:id/detail', async (c) =>
+    c.json(
+      await inspectDetail(c.var.session, c.req.param('id'), c.req.query('kind'), c.req.query('ref')),
+    ),
+  )
   app.post('/api/services/:id', async (c) => c.json(await inspect(c.var.session, c.req.param('id'))))
   app.post('/api/services/:id/execute', async (c) =>
     c.json(await execute(c.var.session, c.req.param('id'), await c.req.json())),

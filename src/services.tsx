@@ -1,154 +1,315 @@
-import { useState } from 'react'
-import { ArrowSquareOut } from '@phosphor-icons/react'
+import { useEffect, useState } from 'react'
+import { ArrowSquareOut, CaretRight, GearSix, LinkBreak, NotePencil, Plus } from '@phosphor-icons/react'
 import { services, uid, type Entry } from '../shared/model'
 import { match, type Remote } from '../shared/service'
-import { type Data, session, isOwner, post, message, save } from './data'
-import { Actions, available, Button, Create, Form, date } from './ui'
-export function Connections({ d, p }: { d: Data; p: Entry }) {
-  const connections = available(d).filter((i) => i.project === p.id && i.kind === 'connection')
-  const [data, set] = useState<Record<string, Remote[]>>({})
-  const [busy, load] = useState(''),
-    [msg, show] = useState<Record<string, string>>({})
-  const [action, ask] = useState<{ row: Remote; i: Entry; op: string }>()
-  async function refresh(i: Entry) {
-    load(i.id)
-    try {
-      const list = await post<Remote[]>('services/' + i.id, {})
-      set((prev) => ({ ...prev, [i.id]: list }))
-      show((prev) => ({ ...prev, [i.id]: list.length ? '' : '取得した項目はありません' }))
-    } catch (e) {
-      show((prev) => ({ ...prev, [i.id]: message(e) }))
-    } finally {
-      load('')
-    }
-  }
-  const deployments = connections.flatMap((i) => (i.provider === 'pages' ? data[i.id] || [] : []))
+import type { Service, ServiceDetail } from '../shared/resources'
+import { api, type Data, session, isOwner, post, message, save } from './data'
+import { available, Button, Form, date } from './ui'
+import { DetailPane } from './side-detail'
+import { providerIcons, ResourcePicker, settingsURL } from './resource-picker'
+import './resource-style.css'
+
+const githubKinds = ['PR', 'Issue', 'ブランチ', 'コミット']
+const rowKey = (r: Remote) => r.id || r.sha || r.label
+function groupId(r: Remote) {
+  return r.type === 'ブランチ' ? r.label : rowKey(r)
+}
+function ReadDetails({ i, row, deploys }: { i: Entry; row: Remote; deploys: Remote[] }) {
+  const [data, set] = useState<ServiceDetail>(),
+    [error, show] = useState('')
+  const ref = groupId(row)
+  useEffect(() => {
+    const ctrl = new AbortController()
+    set(undefined)
+    show('')
+    if (i.provider === 'github')
+      api<ServiceDetail>(
+        'services/' + i.id + '/detail?' + new URLSearchParams({ kind: row.type, ref }),
+        { signal: ctrl.signal },
+      )
+        .then((x) => {
+          if (!ctrl.signal.aborted) set(x)
+        })
+        .catch((e) => {
+          if (!ctrl.signal.aborted) show(message(e))
+        })
+    return () => ctrl.abort()
+  }, [i.id, i.provider, row.type, ref])
+  const { preview, production } = match(row, deploys)
   return (
     <>
-      {isOwner() && (
-        <div className="tools justify-end mb-6">
-          <Create d={d} project={p.id} kind="connection" label="連携先を追加" />
-        </div>
-      )}
-      {connections.map((i) => {
-        const url =
-          i.provider === 'github'
-            ? 'https://github.com/' + i.target
-            : i.provider === 'figma'
-              ? i.target
-              : null
-        return (
-          <section key={i.id} className="mb-8">
-            <div className="line">
-              <div>
-                <h2>{i.name}</h2>
-                <small>
-                  {services[i.provider!]}　{i.target}
-                </small>
-              </div>
-              <div className="tools">
-                {url && (
-                  <a className="name" href={url} target="_blank" rel="noreferrer">
-                    開く
-                    <ArrowSquareOut />
-                  </a>
-                )}
-                {!session.connections.includes(i.provider!) ? (
-                  <>
-                    <small>未接続</small>
-                    {isOwner() && (
-                      <Button asChild variant="secondary">
-                        <a
-                          href={
-                            '#/settings/connections?provider=' +
-                            (i.provider === 'worker' || i.provider === 'pages'
-                              ? 'cloudflare'
-                              : i.provider)
-                          }
-                        >
-                          連携設定を開く
-                        </a>
-                      </Button>
-                    )}
-                  </>
-                ) : (
-                  isOwner() && (
-                    <Button variant="secondary" disabled={!!busy} onClick={() => refresh(i)}>
-                      {busy === i.id ? '取得中' : '取得'}
-                    </Button>
-                  )
-                )}
-                <Actions i={i} d={d} star={false} />
-              </div>
+      <p className="resource-hint">{row.type}</p>
+      <h3>{data?.title || row.label}</h3>
+      {row.date && <p>{date(Date.parse(row.date))}</p>}
+      {i.provider === 'github' && !data && !error && <p role="status">詳細を読み込み中</p>}
+      {error && <p role="alert">{error}</p>}
+      {row.state && <p>{row.state}</p>}
+      <dl className="resource-facts">
+        {data?.facts
+          .filter(([, v]) => v)
+          .map(([k, v]) => (
+            <div key={k}>
+              <dt>{k}</dt>
+              <dd>{v}</dd>
             </div>
-            {msg[i.id] && <p role="status">{msg[i.id]}</p>}
-            {data[i.id]?.map((r, j) => {
-              const { preview, production } = match(r, deployments)
+          ))}
+      </dl>
+      {data?.body && <p className="resource-body">{data.body}</p>}
+      {!!data?.files?.length && (
+        <>
+          <h4>変更ファイル</h4>
+          <ul>
+            {data.files.map((f) => (
+              <li key={f}>{f}</li>
+            ))}
+          </ul>
+        </>
+      )}
+      {row.checks && <p>{row.checks}</p>}
+      {preview?.url && preview.state === 'success' && (
+        <a className="underline" href={preview.url} target="_blank" rel="noreferrer">
+          デプロイ先を開く <ArrowSquareOut />
+        </a>
+      )}
+      {production?.state === 'success' && <p>本番デプロイ成功</p>}
+    </>
+  )
+}
+export function Connections({ d, p }: { d: Data; p: Entry }) {
+  const connections = available(d).filter((i) => i.project === p.id && i.kind === 'connection')
+  const base = '#/p/' + p.id + '/connections'
+  const q = new URLSearchParams(location.hash.split('?')[1])
+  const current = connections.find((i) => i.id === q.get('select')) || connections[0]
+  const id = current?.id
+  const remote = current?.provider && session.connections.includes(current.provider) && isOwner()
+  const depIds = connections
+    .filter((i) => i.provider === 'pages' && i.id !== id)
+    .map((i) => i.id)
+    .join(',')
+  const [all, set] = useState<Remote[]>(),
+    [deploys, otherDeploy] = useState<Remote[]>([]),
+    [error, show] = useState(''),
+    [version, refresh] = useState(0)
+  const [action, ask] = useState<{ row: Remote; i: Entry; op: string }>(),
+    [remove, unlink] = useState<Entry>()
+  const [saved, note] = useState(''),
+    [saving, submit] = useState(false)
+  const pending = d.pending.some((op) => op.data.id === id)
+  useEffect(() => {
+    const ctrl = new AbortController()
+    set(undefined)
+    show('')
+    note('')
+    otherDeploy([])
+    if (!id || !remote || pending) return
+    const read = (id: string) =>
+      api<Remote[]>('services/' + id, {
+        method: 'POST',
+        body: '{}',
+        headers: { 'Content-Type': 'application/json' },
+        signal: ctrl.signal,
+      })
+    read(id)
+      .then((rows) => {
+        if (!ctrl.signal.aborted) set(rows)
+      })
+      .catch((e) => {
+        if (!ctrl.signal.aborted) show(message(e))
+      })
+    if (current?.provider === 'github' && session.connections.includes('pages') && depIds)
+      void Promise.all(
+        depIds
+          .split(',')
+          .slice(0, 4)
+          .map((x) => read(x).catch(() => [])),
+      ).then((arr) => {
+        if (!ctrl.signal.aborted) otherDeploy(arr.flat())
+      })
+    return () => ctrl.abort()
+  }, [id, version, remote, depIds, pending, current?.provider])
+  if (q.has('add') && isOwner()) {
+    const service = q.get('add') || ''
+    return (
+      <ResourcePicker
+        key={service}
+        base={base}
+        project={p}
+        existing={connections}
+        service={Object.hasOwn(services, service) ? (service as Service) : undefined}
+      />
+    )
+  }
+  const groups =
+    current?.provider === 'github' ? githubKinds : [...new Set((all || []).map((r) => r.type))]
+  const group = groups.find((g) => g === q.get('group')) || groups[0]
+  const rows = (all || []).filter((r) => r.type === group)
+  const selected = rows.find((r) => groupId(r) === q.get('detail'))
+  const href = (group: string, detail?: string) =>
+    base + '?' + new URLSearchParams({ select: id || '', group, ...(detail ? { detail } : {}) })
+  async function addNote(r: Remote) {
+    if (!r.url || saving) return
+    submit(true)
+    show('')
+    try {
+      await save({
+        kind: 'note',
+        project: p.id,
+        id: uid(),
+        name: r.label.slice(0, 255),
+        shape: 'link',
+        url: r.url,
+        x: 32,
+        y: 32,
+        w: 232,
+        h: 130,
+      })
+      note('メモに追加しました。')
+    } catch (e) {
+      show(message(e))
+    } finally {
+      submit(false)
+    }
+  }
+  return (
+    <div className={'split-view' + (selected ? ' has-detail' : '')}>
+      <div className="split-primary">
+        <div className="resource-heading">
+          <h2>連携先</h2>
+          {isOwner() && (
+            <Button asChild>
+              <a href={base + '?add=1'}>
+                <Plus />
+                連携先を追加
+              </a>
+            </Button>
+          )}
+        </div>
+        {!connections.length && <p>連携先はまだありません。</p>}
+        {!!connections.length && (
+          <nav aria-label="連携先" className="resource-strip">
+            {connections.map((i) => {
+              const I = providerIcons[i.provider!]
               return (
-                <div key={j} className="line">
-                  <div className="min-w-0">
-                    <small>
-                      {r.type}　{r.state}　{r.environment}
-                    </small>
-                    {r.url ? (
-                      <a className="underline" href={r.url} rel="noreferrer" target="_blank">
-                        {r.label}
-                      </a>
-                    ) : (
-                      r.label
-                    )}
-                    <small>
-                      {r.branch} {r.base && '→ ' + r.base} {r.sha?.slice(0, 10)}{' '}
-                      {r.date && date(Date.parse(r.date))}
-                    </small>
-                    {r.checks && <small>{r.checks}</small>}
-                    {r.type === 'PR' && (
-                      <div className="tools">
-                        {preview?.state === 'success' && preview.url ? (
-                          <a className="underline" target="_blank" rel="noreferrer" href={preview.url}>
-                            プレビュー
-                          </a>
-                        ) : (
-                          <small>
-                            {preview?.state === 'failure' ? 'ビルド失敗' : 'プレビュー未確認'}
-                          </small>
-                        )}
-                        {production?.state === 'success' && <small>本番デプロイ成功</small>}
-                      </div>
-                    )}
-                  </div>
-                  {r.url && isOwner() && (
-                    <Button
-                      variant="ghost"
-                      onClick={() =>
-                        save({
-                          kind: 'note',
-                          project: p.id,
-                          id: uid(),
-                          name: r.label.slice(0, 255),
-                          shape: 'link',
-                          url: r.url,
-                          x: 32 + j * 10,
-                          y: 32 + j * 10,
-                          w: 232,
-                          h: 130,
-                        })
-                      }
-                    >
-                      メモに追加
-                    </Button>
-                  )}
-                  {r.action && session.actions && (
-                    <Button variant="secondary" onClick={() => ask({ row: r, i, op: uid() })}>
-                      {r.action === 'merge' ? 'マージを確認' : '再デプロイを確認'}
-                    </Button>
-                  )}
-                </div>
+                <a
+                  href={base + '?select=' + i.id}
+                  key={i.id}
+                  aria-current={i.id === id ? 'page' : undefined}
+                  className={'accent-' + i.provider}
+                >
+                  <I />
+                  {i.name}
+                </a>
               )
             })}
-          </section>
-        )
-      })}
+          </nav>
+        )}
+        {current && (
+          <>
+            <div className="resource-heading">
+              <h3>{current.name}</h3>
+              {isOwner() && (
+                <Button
+                  variant="ghost"
+                  aria-label={current.name + 'をこのプロジェクトから外す'}
+                  onClick={() => unlink(current)}
+                >
+                  <LinkBreak />
+                  連携先から外す
+                </Button>
+              )}
+            </div>
+            {!remote ? (
+              isOwner() ? (
+                <div className="resource-empty">
+                  <p>{services[current.provider!]}は未接続です。</p>
+                  <a href={settingsURL(current.provider!)}>
+                    <GearSix />
+                    接続設定を開く
+                  </a>
+                </div>
+              ) : (
+                <p>連携先の内容はワークスペース所有者が確認できます。</p>
+              )
+            ) : (
+              <>
+                {all && groups.length > 0 && (
+                  <nav aria-label="連携先の項目" className="resource-strip">
+                    {groups.map((g) => (
+                      <a key={g} aria-current={group === g ? 'page' : undefined} href={href(g)}>
+                        {g}
+                      </a>
+                    ))}
+                  </nav>
+                )}
+                {!all && !error && <p role="status">連携先を読み込み中</p>}
+                {all && !rows.length && <p>{group || '項目'}はありません。</p>}
+                <ul className="resource-list">
+                  {rows.map((r) => (
+                    <li key={groupId(r)}>
+                      <a
+                        className="resource-choice"
+                        href={href(r.type, groupId(r))}
+                        aria-current={r === selected ? 'true' : undefined}
+                      >
+                        <span>
+                          <strong>{r.label.split('\n')[0]}</strong>
+                          <small>
+                            {[r.state, r.date && date(Date.parse(r.date))].filter(Boolean).join(' · ')}
+                          </small>
+                        </span>
+                        <CaretRight />
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </>
+        )}
+        {error && <p role="alert">{error}</p>}
+        {error && !all && (
+          <Button variant="secondary" onClick={() => refresh((v) => v + 1)}>
+            再読み込み
+          </Button>
+        )}
+      </div>
+      {current && selected && (
+        <DetailPane
+          title={current.name}
+          onClose={() => {
+            location.hash = href(group)
+          }}
+        >
+          <ReadDetails i={current} row={selected} deploys={deploys} />
+          {isOwner() && selected.url && (
+            <Button variant="secondary" disabled={saving} onClick={() => void addNote(selected)}>
+              <NotePencil />
+              メモに追加
+            </Button>
+          )}
+          {saved && <p role="status">{saved}</p>}
+          {selected.action && session.actions && (
+            <Button variant="secondary" onClick={() => ask({ row: selected, i: current, op: uid() })}>
+              {selected.action === 'merge' ? 'マージを確認' : '再デプロイを確認'}
+            </Button>
+          )}
+        </DetailPane>
+      )}
+      {remove && (
+        <Form
+          title="連携先を外す"
+          action="外す"
+          close={() => unlink(undefined)}
+          submit={async () => {
+            await save({ ...remove, deleted: true })
+            location.hash = base
+          }}
+        >
+          <p>
+            {remove.name}を「{p.name}」から外します。外部サービスのデータは削除されません。
+          </p>
+        </Form>
+      )}
       {action && (
         <Form
           title={action.row.action === 'merge' ? 'マージの確認' : '再デプロイの確認'}
@@ -156,7 +317,7 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
           close={() => ask(undefined)}
           submit={async () => {
             const { row, i, op } = action
-            const result = await post<{ outcome: string }>('services/' + i.id + '/execute', {
+            await post('services/' + i.id + '/execute', {
               op,
               version: i.version,
               id: row.id,
@@ -166,8 +327,7 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
               checks: row.checks || '',
               confirmed: true,
             })
-            set({})
-            show({ [i.id]: result.outcome })
+            refresh((v) => v + 1)
           }}
         >
           <p>
@@ -180,6 +340,6 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
           <p>{action.row.checks}</p>
         </Form>
       )}
-    </>
+    </div>
   )
 }
