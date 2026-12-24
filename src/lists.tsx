@@ -2,7 +2,6 @@ import { useState } from 'react'
 import {
   Archive,
   ArrowUpRight,
-  FolderOpen,
   CheckCircle,
   Circle,
   ArrowUUpLeft,
@@ -26,6 +25,7 @@ import {
 } from './ui'
 import { editable, save, type Data } from './data'
 import { kinds, type Entry } from '../shared/model'
+import { ProjectMark } from './project-appearance'
 const stateMarks = {
   未着手: 'neutral',
   進行中: 'active',
@@ -117,7 +117,7 @@ export function Projects({ d, notes = false }: { d: Data; notes?: boolean }) {
             return (
               <div key={i.id} className="prow row">
                 <a className="name" href={link(i) + (notes ? '/notes' : '')}>
-                  <FolderOpen size={24} weight="duotone" />
+                  <ProjectMark item={i} size={24} />
                   <span>
                     {i.name}
                     {!!i.tags?.length && <small>{i.tags.join('　')}</small>}
@@ -250,6 +250,7 @@ export function Results({ rows, d }: { rows: Entry[]; d: Data }) {
               <span>{i.name}</span>
             ) : (
               <a className="name" href={link(i)}>
+                {i.kind === 'project' && <ProjectMark item={i} size={18} />}
                 {i.name}
                 <ArrowUpRight size={16} />
               </a>

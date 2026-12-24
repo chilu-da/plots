@@ -76,6 +76,14 @@ export const schema = z
     deleted: z.boolean().optional(),
     archived: z.boolean().optional(),
     project: idSchema.optional(),
+    projectIcon: z
+      .string()
+      .regex(/^[A-Z][A-Za-z0-9]{0,49}$/)
+      .optional(),
+    projectColor: z
+      .string()
+      .regex(/^#[0-9a-f]{6}$/i)
+      .optional(),
     parent: idSchema.optional(),
     state: z.enum(['未着手', '進行中', '保留', '完了']).optional(),
     priority: z.enum(['高', '中', '低']).optional(),
@@ -99,6 +107,7 @@ export const schema = z
   })
   .refine((i) => {
     if (i.kind !== 'note' && (i.noteFormat || i.noteContent !== undefined || i.board)) return false
+    if (i.kind !== 'project' && (i.projectIcon || i.projectColor)) return false
     if (i.kind === 'project' && (i.project || i.parent)) return false
     if (i.parent && !['file', 'folder'].includes(i.kind)) return false
     if (i.kind === 'connection')

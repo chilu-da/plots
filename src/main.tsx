@@ -28,6 +28,7 @@ import { Collection, Overview, Projects, Tasks, sections } from './lists'
 import { Files } from './files'
 import { Canvas } from './canvas'
 import { Notes } from './notes'
+import { ProjectMark } from './project-appearance'
 const NoteEditor = lazy(() => import('./note-editor').then((m) => ({ default: m.NoteEditor })))
 import { Connections } from './services'
 import { integrationNames } from './integrations'
@@ -76,7 +77,7 @@ function Side({ d, hash, project }: { d: Data; hash: string; project: boolean })
         .filter((i) => i.kind === 'project' && i.star)
         .map((i) => (
           <a className="starlink" key={i.id} href={link(i)}>
-            <Folder size={19} />
+            <ProjectMark item={i} size={19} />
             {i.name}
           </a>
         ))}
@@ -190,8 +191,10 @@ function Page({ d, hash }: { d: Data; hash: string }) {
         ) : (
           <Overview d={d} i={p} />
         )
+      ) : section === 'notes' ? (
+        <Notes d={d} />
       ) : (
-        <Projects d={d} notes={area === 'notes'} />
+        <Projects d={d} />
       )}
     </>
   )
@@ -292,7 +295,10 @@ function App() {
             <Icon
               label="メモ一覧に戻る"
               onClick={() => {
-                location.hash = '#/p/' + id + '/notes'
+                location.hash =
+                  new URLSearchParams(hash.split('?')[1]).get('from') === 'all'
+                    ? '#/notes'
+                    : '#/p/' + id + '/notes'
               }}
             >
               <CaretLeft size={22} />
@@ -308,7 +314,8 @@ function App() {
           )}
           {frameTitle ? (
             <h1 className="frame-title" title={frameTitle}>
-              {frameTitle}
+              {project && !noteFrame && <ProjectMark item={project} size={22} />}
+              <span className="project-name-text">{frameTitle}</span>
             </h1>
           ) : (
             side &&
