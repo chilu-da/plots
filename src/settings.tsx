@@ -2,9 +2,21 @@ import { Account } from './account'
 import { updateBrandIcon } from './brand'
 import { IntegrationSettings } from './integrations'
 import { useEffect, useState } from 'react'
-import { CaretRight, ArrowClockwise, Check } from '@phosphor-icons/react'
+import {
+  Archive,
+  ArrowClockwise,
+  ArrowsClockwise,
+  CaretRight,
+  Check,
+  CircleHalf,
+  ClockCounterClockwise,
+  HardDrive,
+  Plugs,
+  ShieldCheck,
+  UserCircle,
+} from '@phosphor-icons/react'
 import { type Entry } from '../shared/model'
-import { Button, date, Empty, Heading, size } from './ui'
+import { BackLink, Button, date, Empty, Heading, size } from './ui'
 import { session, sync, syncState, isOwner, message, resolveConflict, api, type Data } from './data'
 
 export const sections = {
@@ -17,6 +29,16 @@ export const sections = {
   permissions: '権限',
   audit: '変更履歴',
 } as const
+const sectionIcons = {
+  appearance: CircleHalf,
+  sync: ArrowsClockwise,
+  storage: HardDrive,
+  backup: Archive,
+  account: UserCircle,
+  connections: Plugs,
+  permissions: ShieldCheck,
+  audit: ClockCounterClockwise,
+} satisfies Record<keyof typeof sections, typeof CircleHalf>
 const themes = { system: 'システム設定', light: 'ライト', dark: 'ダーク' }
 type Theme = keyof typeof themes
 const system = matchMedia('(prefers-color-scheme: dark)')
@@ -164,24 +186,26 @@ export function Settings({ d, section }: { d: Data; section?: string }) {
   const title = sections[section as keyof typeof sections]
   return (
     <div className="narrow">
-      {title && (
-        <a href="#/settings" className="back">
-          設定
-        </a>
-      )}
+      {title && <BackLink href="#/settings" label="設定に戻る" />}
       <Heading title={title || '設定'} />
       {!title &&
         Object.entries(sections)
           .filter(([k]) => isOwner() || !['audit', 'backup'].includes(k))
-          .map(([k, l]) => (
-            <a className="line" key={k} href={'#/settings/' + k}>
-              {l}
-              <span className="tools">
-                {values[k]}
-                <CaretRight />
-              </span>
-            </a>
-          ))}
+          .map(([k, l]) => {
+            const SectionIcon = sectionIcons[k as keyof typeof sections]
+            return (
+              <a className="line" key={k} href={'#/settings/' + k}>
+                <span className="setting-name">
+                  <SectionIcon size={21} aria-hidden="true" />
+                  {l}
+                </span>
+                <span className="tools">
+                  {values[k]}
+                  <CaretRight aria-hidden="true" />
+                </span>
+              </a>
+            )
+          })}
       {section === 'appearance' &&
         Object.entries(themes).map(([v, l]) => (
           <button
@@ -228,9 +252,13 @@ export function Settings({ d, section }: { d: Data; section?: string }) {
       )}
       {section === 'storage' && (
         <>
-          <div className="line">
-            保存先<span>{storage}</span>
-          </div>
+          {session.storage === 'local' ? (
+            <div className="line">
+              保存先<span>{storage}</span>
+            </div>
+          ) : (
+            <IntegrationSettings only="drive" />
+          )}
           <div className="line">
             ファイルの合計（ゴミ箱を含む）
             <span>{size(d.all.reduce((sum, i) => sum + (i.bytes || 0), 0))}</span>

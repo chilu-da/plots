@@ -5,6 +5,8 @@ import {
   FolderOpen,
   CheckCircle,
   Circle,
+  CircleHalf,
+  PauseCircle,
   ArrowUUpLeft,
   Rows,
   SquaresFour,
@@ -26,6 +28,22 @@ import {
 } from './ui'
 import { editable, save, type Data } from './data'
 import { kinds, type Entry } from '../shared/model'
+const stateMarks = {
+  未着手: [Circle, 'neutral'],
+  進行中: [CircleHalf, 'active'],
+  保留: [PauseCircle, 'hold'],
+  完了: [CheckCircle, 'done'],
+} as const
+function StateMark({ value }: { value: Entry['state'] }) {
+  if (!value) return <span>—</span>
+  const [Mark, tone] = stateMarks[value]
+  return (
+    <span className="state-mark" data-tone={tone}>
+      <Mark size={16} aria-hidden="true" />
+      {value}
+    </span>
+  )
+}
 export const context = (i: Entry, d: Data) => (i.project ? d.map.get(i.project)?.name : '受信箱')
 export function Projects({ d, notes = false }: { d: Data; notes?: boolean }) {
   const [filter, select] = useFilter('projects' + notes, '通常')
@@ -108,7 +126,7 @@ export function Projects({ d, notes = false }: { d: Data; notes?: boolean }) {
                     {!!i.tags?.length && <small>{i.tags.join('　')}</small>}
                   </span>
                 </a>
-                <span>{i.state}</span>
+                <StateMark value={i.state} />
                 <span>
                   {notes
                     ? children.filter((x) => x.kind === 'note').length + '件'
@@ -131,7 +149,7 @@ export function Overview({ d, i }: { d: Data; i: Entry }) {
   return (
     <>
       <div className="bar">
-        <span>{i.archived ? 'アーカイブ' : i.state}</span>
+        {i.archived ? <span>アーカイブ</span> : <StateMark value={i.state} />}
         <span>{i.tags?.join('　')}</span>
         <div className="ml-auto tools">
           {editable() && (
@@ -206,7 +224,7 @@ export function Tasks({ d, p, selected }: { d: Data; p?: Entry; selected: string
                   {!p && <small>{context(i, d)}</small>}
                 </div>
               </div>
-              <span>{i.state}</span>
+              <StateMark value={i.state} />
               <span>{i.priority}</span>
               <time>{i.due?.replaceAll('-', '/') || '—'}</time>
               <span>{i.assignee || '—'}</span>

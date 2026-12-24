@@ -8,6 +8,9 @@ import {
   Trash,
   House,
   Folder,
+  Files as FilesIcon,
+  ListChecks,
+  NotePencil,
   CloudWarning,
   IconContext,
   CaretRight,
@@ -16,7 +19,7 @@ import '@fontsource-variable/noto-sans-jp'
 import './style.css'
 import { start, useData, session, message, watch, sync, syncState, type Data, isOwner } from './data'
 import { Settings, applyTheme } from './settings'
-import { Button, Empty, Heading, Icon, link, available } from './ui'
+import { BackLink, Button, Empty, Heading, Icon, link, available } from './ui'
 import { Dialog, DialogContent, DialogTitle } from './components/ui/dialog'
 import { Collection, Overview, Projects, Tasks, sections } from './lists'
 import { Files } from './files'
@@ -28,6 +31,7 @@ import { Brand } from './brand'
 
 applyTheme()
 const nav = { projects: 'プロジェクト', files: 'ファイル', tasks: 'タスク', notes: 'メモ' }
+const navIcons = { projects: Folder, files: FilesIcon, tasks: ListChecks, notes: NotePencil }
 const tabs = { overview: '概要', files: 'ファイル', tasks: 'タスク', notes: 'メモ', connections: '連携' }
 const home = '#/projects'
 const pages = [
@@ -94,10 +98,7 @@ function Page({ d, hash }: { d: Data; hash: string }) {
     <>
       {p ? (
         <>
-          <a className="back" href="#/projects">
-            プロジェクト
-            <CaretRight size={14} />
-          </a>
+          <BackLink href="#/projects" label="プロジェクト一覧に戻る" />
           <Heading title={p.name} />
           <nav className="subnav" aria-label="プロジェクト内">
             {Object.entries(tabs)
@@ -207,20 +208,26 @@ function App() {
           >
             <SidebarSimple size={22} />
           </Icon>
-          <a href={home}>
-            <Brand />
-          </a>
+          {side && !mobile && (
+            <a href={home}>
+              <Brand />
+            </a>
+          )}
         </div>
         <nav className="topnav" aria-label="メイン">
-          {Object.entries(nav).map(([path, title]) => (
-            <a
-              key={path}
-              aria-current={(here === 'p' ? 'projects' : here) === path ? 'page' : undefined}
-              href={'#/' + path}
-            >
-              {title}
-            </a>
-          ))}
+          {Object.entries(nav).map(([path, title]) => {
+            const NavIcon = navIcons[path as keyof typeof navIcons]
+            return (
+              <a
+                key={path}
+                aria-current={(here === 'p' ? 'projects' : here) === path ? 'page' : undefined}
+                href={'#/' + path}
+              >
+                <NavIcon size={18} aria-hidden="true" />
+                {title}
+              </a>
+            )
+          })}
         </nav>
         <div className="tools gap-0 justify-end">
           <HeaderSearch d={d} key={hash} />

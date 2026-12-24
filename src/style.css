@@ -40,6 +40,8 @@
   --border: var(--neutral-200);
   --input: var(--neutral-200);
   --ring: #2469a7; /* ライトのフォーカス */
+  --signal-done: #307044;
+  --signal-hold: #806019;
   --destructive: #a52525; /* ライトのエラー文字 */
 
   --space-24: 24px;
@@ -65,6 +67,8 @@
   --border: var(--neutral-700);
   --input: var(--neutral-700);
   --ring: var(--brand);
+  --signal-done: var(--success);
+  --signal-hold: var(--warning);
   --destructive: #ff9f9f;
 }
 
@@ -216,6 +220,26 @@ header {
   flex-wrap: wrap;
   gap: 0.6rem;
 }
+.topnav a {
+  display: inline-flex;
+  gap: 0.375rem;
+}
+.topnav a[aria-current] svg,
+.side a[aria-current] svg,
+.state-mark[data-tone='active'] svg {
+  color: var(--ring);
+}
+.state-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.state-mark[data-tone='hold'] svg {
+  color: var(--signal-hold);
+}
+.state-mark[data-tone='done'] svg {
+  color: var(--signal-done);
+}
 .tools.gap-0 {
   gap: 0;
 }
@@ -236,7 +260,7 @@ header {
 .subnav a {
   min-height: 44px;
   position: relative;
-  display: grid;
+  display: inline-flex;
   align-items: center;
   color: var(--muted-foreground);
   white-space: nowrap;
@@ -336,9 +360,19 @@ main {
   max-width: min(100%, 16rem);
 }
 .back {
-  gap: 0.4rem;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
   margin-bottom: 1rem;
-  width: fit-content;
+  border-radius: var(--radius-control);
+}
+.setting-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+.setting-name svg {
+  flex: none;
 }
 .switch {
   gap: 0.18rem;
@@ -668,10 +702,13 @@ form textarea {
     background: var(--muted);
   }
   a.name:hover,
-  button.name:hover,
-  .back:hover {
+  button.name:hover {
     text-decoration: underline;
     text-underline-offset: 0.2em;
+  }
+  .back:hover {
+    background: var(--muted);
+    color: var(--foreground);
   }
 }
 @container (max-width:52rem) {

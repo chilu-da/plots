@@ -253,3 +253,35 @@ test('GitHub リポジトリ名の変更を同一 API ホスト内で追跡す�
   await assert.rejects(inspect(ctx, repo.id), { status: 502 })
   assert.equal(redirected, 4)
 })
+
+test('Drive の連携を始めると認可 URL を受け取り、同意前は未接続のまま', async (t) => {
+  const { ctx, request } = setup(t)
+  ctx.keys = {
+    INTEGRATION_KEY: Buffer.alloc(32, 7).toString('base64url'),
+    DRIVE_CLIENT_ID: 'plot-test',
+    DRIVE_CLIENT_SECRET: 'test-only',
+    DRIVE_TIER: 'standard',
+  }
+  const rows = await (await request('/api/integrations')).json()
+  assert.deepEqual(
+    rows.find((r: { provider: string }) => r.provider === 'drive'),
+    { provider: 'drive', ready: true, connected: false },
+  )
+  const result = await request('/api/integrations/drive', 'POST', JSON.stringify({ action: 'connect' }))
+  assert.equal(result.status, 200)
+  const url = new URL((await result.json()).url)
+  assert.equal(url.origin, 'https://accounts.google.com')
+  assert.equal(url.searchParams.get('redirect_uri'), 'http://localhost/api/integrations/drive/callback')
+  assert.equal(url.searchParams.get('scope'), 'https://www.googleapis.com/auth/drive.file')
+  assert.equal((await (await request('/api/session')).json()).storage, 'none')
+  ctx.role = 'viewer'
+  assert.equal(
+    (await request('/api/integrations/drive', 'POST', JSON.stringify({ action: 'connect' }))).status,
+    403,
+  )
+  ctx.local = true
+  const local = await (await request('/api/integrations')).json()
+  assert.ok(
+    local.every((p: { ready: boolean; restriction?: string }) => !p.ready && p.restriction === 'local'),
+  )
+})

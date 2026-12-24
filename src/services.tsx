@@ -54,7 +54,23 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
                   </a>
                 )}
                 {!session.connections.includes(i.provider!) ? (
-                  <small>未接続</small>
+                  <>
+                    <small>未接続</small>
+                    {isOwner() && (
+                      <Button asChild variant="secondary">
+                        <a
+                          href={
+                            '#/settings/connections?provider=' +
+                            (i.provider === 'worker' || i.provider === 'pages'
+                              ? 'cloudflare'
+                              : i.provider)
+                          }
+                        >
+                          連携設定を開く
+                        </a>
+                      </Button>
+                    )}
+                  </>
                 ) : (
                   isOwner() && (
                     <Button variant="secondary" disabled={!!busy} onClick={() => refresh(i)}>

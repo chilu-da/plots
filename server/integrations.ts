@@ -63,6 +63,7 @@ export async function connectionStatus(s: Context) {
   return providers.map((provider) => ({
     provider,
     ready: configured(s, provider),
+    restriction: s.local ? 'local' : s.personal && provider === 'github' ? 'personal' : undefined,
     connected: results.some((x) => x.provider === provider),
   }))
 }
