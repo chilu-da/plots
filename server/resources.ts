@@ -14,7 +14,12 @@ const numeric = (s?: string) =>
     .filter((x) => /^\d{1,24}$/.test(x))
     .slice(0, 32)
 // Provider API URLs are constructed here; pagination never follows a URL supplied by a client or provider.
-export async function listResources(c: Context, name: string, cursor?: string): Promise<ResourcePage> {
+export async function listResources(
+  c: Context,
+  name: string,
+  cursor?: string,
+  folder?: string,
+): Promise<ResourcePage> {
   owner(c)
   const p = z.enum(Object.keys(services) as Service[]).parse(name)
   const page =
@@ -101,12 +106,30 @@ export async function listResources(c: Context, name: string, cursor?: string): 
       detail: x.mimeType === 'application/vnd.google-apps.folder' ? 'フォルダ' : 'ファイル',
     }))
     next = data.nextPageToken
+  } else if (p === 'figma' && folder) {
+    if (!/^\d{1,24}$/.test(folder)) fail(400, 'Figmaのフォルダを確認してください。')
+    const res = await fetch('https://api.figma.com/v2/folders/' + folder + '/files', {
+      headers,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(15000),
+    })
+    if ([403, 404].includes(res.status))
+      fail(403, 'ファイル一覧を取得できません。FigmaのファイルURLから追加してください。')
+    if (res.status === 429) fail(429, 'Figmaの利用上限に達しました。時間をおいて再試行してください。')
+    if (!res.ok) fail(502, 'Figmaのファイル一覧を取得できません。')
+    const data = (await res.json()) as { files?: { key: string; name: string }[] }
+    const files = (data.files || []).filter((f) => /^[a-zA-Z0-9_-]{1,128}$/.test(f.key))
+    items = files.slice((page - 1) * 50, page * 50).map((f) => ({
+      name: f.name,
+      target: 'https://www.figma.com/design/' + f.key,
+      detail: 'ファイル',
+    }))
+    next = files.length > page * 50 ? String(page + 1) : undefined
   } else if (p === 'figma') {
     const teams = numeric(c.keys.FIGMA_TEAM_IDS),
       folders = numeric(c.keys.FIGMA_PROJECT_IDS)
     const url = (id: string) => 'https://www.figma.com/files/project/' + id
-    if (!teams.length && !folders.length)
-      fail(409, '選択できるFigmaプロジェクトが設定されていません。接続設定で対象を確認してください。')
+    if (!teams.length && !folders.length) return { items: [] }
     const sources = [
       ...teams.map((id) => ({ id, team: true })),
       ...folders.map((id) => ({ id, team: false })),

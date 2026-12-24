@@ -47,7 +47,7 @@ const setup = {
     url: 'https://developers.figma.com/docs/rest-api/oauth-apps/',
     name: 'Figma のアプリ登録方法',
     instruction:
-      'Figma の OAuth アプリに次のリダイレクト URL と file_content:read を登録します。プロジェクトを選ぶには folder_metadata:read、チーム内で一覧表示する場合は private OAuth と folders:read が必要です。',
+      'Figma の OAuth アプリに次のリダイレクト URL と file_content:read を登録します。ファイルURLで個別に連携できます。フォルダ内のファイル一覧には private OAuth と folders:read が必要です。',
     variables: 'FIGMA_CLIENT_ID、FIGMA_CLIENT_SECRET、FIGMA_PROJECT_IDS または FIGMA_TEAM_IDS',
   },
   cloudflare: {
@@ -348,14 +348,14 @@ export function IntegrationSettings({ only }: { only?: Provider }) {
         visibleProvider === 'figma' &&
         items?.some((i) => i.provider === 'figma' && i.selectionSetup === 'figma-projects') && (
           <p>
-            プロジェクト一覧を使うには、Plotの運営者が対象を登録する必要があります。
+            ファイルURLで個別に連携できます。フォルダから選ぶには、対象の設定が必要です。
             <a
               className="underline"
               href="https://github.com/chilu-da/plots/blob/main/docs/cloud.md#プロジェクトから連携する"
               target="_blank"
               rel="noreferrer"
             >
-              プロジェクト候補の設定方法
+              ファイル候補の設定方法
             </a>
           </p>
         )}

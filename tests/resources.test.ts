@@ -152,6 +152,8 @@ test('Figmaの公開OAuthは許可済みプロジェクトだけ。privateのチ
   await credential('figma', { token: 'fig', expires: Date.now() + 1000000 })
   globalThis.fetch = async (input) => {
     const u = new URL(String(input))
+    if (u.pathname === '/v2/folders/125/files')
+      return Response.json({ files: [{ key: 'design123', name: 'デザインファイル' }] })
     if (u.pathname === '/v2/folders/125/meta') return Response.json({ id: '125', name: 'デザイン' })
     if (u.pathname === '/v2/folders/126/meta') return new Response(null, { status: 403 })
     assert.equal(u.href, 'https://api.figma.com/v2/teams/42/folders')
@@ -161,6 +163,9 @@ test('Figmaの公開OAuthは許可済みプロジェクトだけ。privateのチ
     { name: 'デザイン', detail: 'Figmaプロジェクト', target: 'https://www.figma.com/files/project/125' },
   ])
   assert.deepEqual((await (await req('/api/resources/figma?cursor=2')).json()).items, [])
+  assert.deepEqual((await (await req('/api/resources/figma?folder=125')).json()).items, [
+    { name: 'デザインファイル', target: 'https://www.figma.com/design/design123', detail: 'ファイル' },
+  ])
   s.keys.FIGMA_TEAM_IDS = '42'
   assert.equal((await (await req('/api/resources/figma')).json()).items[0].name, 'アプリ')
 })

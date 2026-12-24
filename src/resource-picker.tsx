@@ -7,6 +7,7 @@ import {
   Cloud,
   FigmaLogo,
   GearSix,
+  Folder,
   GithubLogo,
   GoogleDriveLogo,
   Plus,
@@ -39,6 +40,7 @@ export function ResourcePicker({
   service?: Service
 }) {
   const [figmaLink, setFigmaLink] = useState('')
+  const [figmaFolder, setFigmaFolder] = useState<Resource>()
   const [rows, set] = useState<Resource[]>([]),
     [filter, search] = useState(''),
     [next, page] = useState<string>(),
@@ -63,7 +65,15 @@ export function ResourcePicker({
     const controller = new AbortController()
     loading(true)
     remoteRead<ResourcePage>(
-      'resources/' + service + (more ? '?cursor=' + encodeURIComponent(more) : ''),
+      'resources/' +
+        service +
+        (figmaFolder || more
+          ? '?' +
+            new URLSearchParams({
+              ...(figmaFolder ? { folder: figmaFolder.target.split('/').at(-1)! } : {}),
+              ...(more ? { cursor: more } : {}),
+            }).toString()
+          : ''),
       {},
     )
       .then((data) => {
@@ -81,12 +91,23 @@ export function ResourcePicker({
         if (order === generation.current) loading(false)
       })
     return () => controller.abort()
-  }, [service, more, connected])
+  }, [service, more, connected, figmaFolder])
+  const alreadyAdded = (row: Resource) =>
+    existing.some(
+      (i) =>
+        i.provider === service &&
+        (i.target === row.target ||
+          (service === 'figma' &&
+            i.target &&
+            !i.target.includes('/files/project/') &&
+            new URL(i.target).pathname.split('/')[2] === new URL(row.target).pathname.split('/')[2])),
+    )
   async function add(row: Resource) {
     if (
       !service ||
+      (service === 'figma' && row.target.includes('/files/project/')) ||
       savingRef.current ||
-      existing.some((i) => i.provider === service && i.target === row.target)
+      alreadyAdded(row)
     )
       return
     savingRef.current = true
@@ -185,6 +206,21 @@ export function ResourcePicker({
               </Button>
             </form>
           )}
+          {service === 'figma' && figmaFolder && (
+            <div className="tools">
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  setFigmaFolder(undefined)
+                  loadMore('')
+                  search('')
+                }}
+              >
+                <CaretLeft />
+                {figmaFolder.name}
+              </Button>
+            </div>
+          )}
           <Search label="連携先を絞り込む" value={filter} change={search} />
           {service === 'drive' && session.storage !== 'gas' && <DrivePicker add={add} />}
           {service === 'drive' && (
@@ -196,21 +232,29 @@ export function ResourcePicker({
           )}
           <ul className="resource-list">
             {matches.map((row) => {
-              const used = existing.some((i) => i.provider === service && i.target === row.target)
+              const folder = service === 'figma' && row.target.includes('/files/project/')
+              const used = !folder && alreadyAdded(row)
               return (
                 <li key={row.target}>
                   <button
                     className="resource-choice"
                     type="button"
                     disabled={!!saving || used}
-                    onClick={() => void add(row)}
-                    aria-label={row.name + (used ? '（追加済み）' : 'を追加')}
+                    onClick={() => {
+                      if (folder) {
+                        setFigmaFolder(row)
+                        loadMore('')
+                        search('')
+                      } else void add(row)
+                    }}
+                    aria-label={row.name + (folder ? 'を開く' : used ? '（追加済み）' : 'を追加')}
                   >
+                    {folder && <Folder />}
                     <span>
                       <strong>{row.name}</strong>
                       {row.detail && <small>{row.detail}</small>}
                     </span>
-                    {used ? <Check /> : <Plus />}
+                    {folder ? <CaretRight /> : used ? <Check /> : <Plus />}
                   </button>
                 </li>
               )

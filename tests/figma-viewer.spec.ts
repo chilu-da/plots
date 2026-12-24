@@ -4,7 +4,16 @@ test('Figmaファイルを登録して実レイヤーを選びプレビューを
     const res = await r.fetch()
     await r.fulfill({ json: { ...(await res.json()), connections: ['figma'] } })
   })
-  await p.route('**/api/resources/figma', (r) => r.fulfill({ json: { items: [] } }))
+  await p.route('**/api/resources/figma', (r) =>
+    r.fulfill({
+      json: {
+        items: [{ name: 'デザインプロジェクト', target: 'https://www.figma.com/files/project/125' }],
+      },
+    }),
+  )
+  await p.route('**/api/resources/figma?folder=125', (r) =>
+    r.fulfill({ json: { items: [{ name: 'Design', target: 'https://www.figma.com/design/fileA' }] } }),
+  )
   await p.route(/\/figma-tree\?/, (r) =>
     r.fulfill({
       json: {
@@ -47,10 +56,8 @@ test('Figmaファイルを登録して実レイヤーを選びプレビューを
     .click()
   await p.getByRole('link', { name: '連携先を追加' }).click()
   await p.getByRole('link', { name: 'Figma / FigJam' }).click()
-  await p
-    .getByRole('textbox', { name: 'FigmaファイルURL' })
-    .fill('https://www.figma.com/design/fileA/Design')
-  await p.getByRole('button', { name: '追加', exact: true }).click()
+  await p.getByRole('button', { name: 'デザインプロジェクトを開く' }).click()
+  await p.getByRole('button', { name: 'Designを追加' }).click()
   const sidebar = p.getByRole('complementary', { name: 'Figmaレイヤー' })
   await expect(sidebar).toBeVisible()
   await expect(p.getByRole('img', { name: 'カードのプレビュー' })).toBeVisible()

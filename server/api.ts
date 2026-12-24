@@ -243,7 +243,14 @@ export function api<E extends object>(auth: (req: Request, env: E) => Promise<Co
     c.json(await selectedDriveFile(c.var.session, c.req.param('id'))),
   )
   app.get('/api/resources/:provider', async (c) =>
-    c.json(await listResources(c.var.session, c.req.param('provider'), c.req.query('cursor'))),
+    c.json(
+      await listResources(
+        c.var.session,
+        c.req.param('provider'),
+        c.req.query('cursor'),
+        c.req.query('folder'),
+      ),
+    ),
   )
   app.get('/api/services/:id/figma-tree', async (c) =>
     c.json(
