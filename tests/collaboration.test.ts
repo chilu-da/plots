@@ -223,10 +223,82 @@ test('共有リンク、匿名閲覧、編集範囲、招待、コメント、�
     'comment',
     JSON.stringify({ body: 'ここ', quoteImage: msg.id, annotation: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 } }),
   )
-  assert.equal((await request(member + '/messages', 'visitor', 'POST', quote)).status, 200)
+  const quotedResponse = await request(member + '/messages', 'visitor', 'POST', quote)
+  assert.equal(quotedResponse.status, 200)
+  const quotedMessage = await quotedResponse.json()
   const invalid = new FormData()
   invalid.set('comment', JSON.stringify({ body: '範囲外', target: note.id, from: 2, to: 9 }))
   assert.equal((await request(member + '/messages', 'visitor', 'POST', invalid)).status, 422)
+  const path = root + '/messages/' + msg.id
+  const patch = { cursor: msg.cursor, body: '確認しました' }
+  assert.equal((await request(link + '/messages/' + msg.id, 'visitor', 'PATCH', patch)).status, 403)
+  assert.equal(
+    (await request(link + '/messages/' + msg.id, 'visitor', 'DELETE', { cursor: msg.cursor })).status,
+    403,
+  )
+  assert.equal(
+    (await request('/link/' + view.token + '/messages/' + msg.id, 'visitor', 'PATCH', patch)).status,
+    403,
+  )
+  assert.equal(
+    (await request(link + '/messages/' + msg.id, '', 'DELETE', { cursor: msg.cursor })).status,
+    403,
+  )
+  assert.equal(
+    (await request('/project/' + secret.id + '/messages/' + msg.id, 'owner', 'PATCH', patch)).status,
+    404,
+  )
+  assert.equal(
+    (
+      await request(root + '/messages/' + quotedMessage.id, 'owner', 'DELETE', {
+        cursor: quotedMessage.cursor,
+      })
+    ).status,
+    403,
+  )
+  const changed = await request(path, 'owner', 'PATCH', patch)
+  assert.equal(changed.status, 200, await changed.clone().text())
+  const edited = await changed.json()
+  assert.equal(edited.body, patch.body)
+  assert.equal(edited.id, msg.id)
+  assert.equal(edited.order, msg.cursor)
+  assert.equal(edited.created, msg.created)
+  assert.ok(edited.cursor > quotedMessage.cursor)
+  assert.ok(edited.edited)
+  assert.deepEqual(edited.attachment, msg.attachment)
+  assert.deepEqual(edited.mentions, msg.mentions)
+  assert.equal(edited.targetVersion, msg.targetVersion)
+  const delta = await (
+    await request(member + '/messages?after=' + quotedMessage.cursor, 'visitor')
+  ).json()
+  assert.equal(delta.length, 1)
+  assert.equal(delta[0].body, edited.body)
+  assert.equal(delta[0].mine, false)
+  assert.equal((await request(path, 'owner', 'PATCH', patch)).status, 409)
+  const deleted = await request(path, 'owner', 'DELETE', { cursor: edited.cursor })
+  assert.equal(deleted.status, 200, await deleted.clone().text())
+  const tombstone = await deleted.json()
+  assert.equal(tombstone.deleted, true)
+  assert.equal(tombstone.body, '')
+  assert.equal(tombstone.attachment, undefined)
+  assert.deepEqual(tombstone.mentions, [])
+  assert.ok(tombstone.cursor > edited.cursor)
+  assert.equal((await request(root + '/attachment/' + msg.id, 'owner')).status, 404)
+  const afterDelete = await (
+    await request(member + '/messages?after=' + edited.cursor, 'visitor')
+  ).json()
+  assert.equal(afterDelete[0].deleted, true)
+  assert.equal(
+    (await request(path, 'owner', 'PATCH', { cursor: tombstone.cursor, body: '復元' })).status,
+    404,
+  )
+  const subsequent = new FormData()
+  subsequent.set('comment', JSON.stringify({ body: '削除後のメッセージ' }))
+  const sent = await request(member + '/messages', 'visitor', 'POST', subsequent)
+  assert.equal(sent.status, 200)
+  assert.ok((await sent.json()).cursor > tombstone.cursor)
+  const items = await (await request(root + '/state', 'owner')).json()
+  assert.ok(items.items.some((i: Item) => i.kind === 'file' && i.name === 'image.png'))
   assert.equal((await request(root + '/links/' + editor.id, 'owner', 'DELETE')).status, 200)
   assert.equal((await request(link + '/state')).status, 404)
   assert.equal((await request(member + '/state', 'visitor')).status, 200)

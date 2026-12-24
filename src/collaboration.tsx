@@ -13,8 +13,9 @@ import {
   Copy,
   Check,
   PaperPlaneTilt,
+  DotsThreeVertical,
 } from '@phosphor-icons/react'
-import { Button, Empty, Icon, Input, Textarea, size } from './ui'
+import { Button, Empty, Form, Icon, Input, Textarea, size } from './ui'
 import {
   mentionQuery,
   rebaseReferences,
@@ -421,7 +422,9 @@ export function Chat({ access, state }: { access: string; state: State }) {
     [loaded, setLoaded] = useState(false),
     [uploadProgress, setUploadProgress] = useState<number>(),
     [menu, setMenu] = useState<string>(),
-    [selection, setSelection] = useState<ProjectMessage>()
+    [selection, setSelection] = useState<ProjectMessage>(),
+    [editing, setEditing] = useState<ProjectMessage>(),
+    [deleting, setDeleting] = useState<ProjectMessage>()
   const hold = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
     pointerStart = useRef({ x: 0, y: 0 }),
     cursor = useRef(0),
@@ -436,7 +439,12 @@ export function Chat({ access, state }: { access: string; state: State }) {
   }
   useEffect(() => {
     const close = (e: globalThis.PointerEvent) => {
-      if (!(e.target as HTMLElement)?.closest('.collab-bubble,.collab-message-menu')) setMenu(undefined)
+      if (
+        !(e.target as HTMLElement)?.closest(
+          '.collab-bubble,.collab-message-menu,.collab-message-trigger',
+        )
+      )
+        setMenu(undefined)
     }
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -452,14 +460,23 @@ export function Chat({ access, state }: { access: string; state: State }) {
       document.removeEventListener('keydown', key)
     }
   }, [])
+  const merge = (batch: ProjectMessage[]) => {
+    set((old) => {
+      const map = new Map(old.map((m) => [m.id, m]))
+      for (const m of batch) {
+        if ((map.get(m.id)?.cursor ?? 0) <= m.cursor) map.set(m.id, m)
+      }
+      return [...map.values()].sort((a, b) => (a.order ?? a.cursor) - (b.order ?? b.cursor))
+    })
+  }
   const pull = async () => {
     try {
       let batch: ProjectMessage[]
       do {
         batch = await request<ProjectMessage[]>(access, 'messages?after=' + cursor.current)
         if (batch.length) {
-          cursor.current = batch.at(-1)!.cursor
-          set((old) => [...old, ...batch.filter((x) => !old.some((y) => x.id === y.id))])
+          cursor.current = Math.max(cursor.current, batch.at(-1)!.cursor)
+          merge(batch)
         }
       } while (batch.length === 100)
       setLoaded(true)
@@ -661,158 +678,249 @@ export function Chat({ access, state }: { access: string; state: State }) {
     <section className="collab-pane collab-chat">
       <div className="collab-messages">
         {!loaded && !error && <small role="status">読み込み中</small>}
-        {loaded && !messages.length && !writable && <Empty>メッセージはありません</Empty>}
-        {messages.map((m) => {
-          const referred = state.items.find((i) => i.id === m.target),
-            q = messages.find((x) => x.id === m.quoteImage),
-            r = messages.find((x) => x.id === m.reply)
-          const mentionNames = m.mentions.map(
-            (id) => people.find((p) => p.id === id)?.name || '退会済みメンバー',
-          )
-          const missingNames = mentionNames.filter((name) => !m.body.includes('@' + name))
-          const oldVersion = referred && m.targetVersion !== referred.version
-          const showTarget =
-            m.target && (!referred || !m.body.includes('@' + referred.name) || m.from || oldVersion)
-          return (
-            <article className="collab-message" key={m.id} data-mine={!!m.mine}>
-              <div className="collab-message-header">
-                <ProfileAvatar src={avatar(access, m.iconVersion)} />
-                <strong>{m.name}</strong>
-                <small>
-                  {new Date(m.created).toLocaleTimeString('ja-JP', {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}
-                </small>
-              </div>
-              <div
-                className="collab-bubble"
-                tabIndex={0}
-                aria-label={m.name + 'のメッセージ'}
-                onContextMenu={(e) => {
-                  e.preventDefault()
-                  cancelHold()
-                  setMenu(m.id)
-                }}
-                onPointerDown={(e) => {
-                  if (e.button !== 0 || (e.target as HTMLElement).closest('button,a')) return
-                  pointerStart.current = { x: e.clientX, y: e.clientY }
-                  cancelHold()
-                  hold.current = setTimeout(() => {
-                    setMenu(m.id)
-                    hold.current = undefined
-                  }, 500)
-                }}
-                onPointerMove={(e) => {
-                  if (
-                    Math.hypot(e.clientX - pointerStart.current.x, e.clientY - pointerStart.current.y) >
-                    10
-                  )
-                    cancelHold()
-                }}
-                onPointerUp={cancelHold}
-                onPointerCancel={cancelHold}
-                onPointerLeave={cancelHold}
-                onKeyDown={(e) => {
-                  if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
-                    e.preventDefault()
-                    setMenu(m.id)
-                  }
-                }}
-              >
-                {r && (
-                  <blockquote>
-                    {r.name}：{r.body}
-                  </blockquote>
-                )}
-                {showTarget && (
-                  <small className="collab-target">
-                    {referred?.name || '削除済み項目'}
-                    {m.from ? ' · ' + m.from + '〜' + m.to + '行' : ''}
-                    {oldVersion ? '（旧版へのコメント）' : ''}
+        {loaded && !messages.some((m) => !m.deleted) && !writable && (
+          <Empty>メッセージはありません</Empty>
+        )}
+        {messages
+          .filter((m) => !m.deleted)
+          .map((m) => {
+            const referred = state.items.find((i) => i.id === m.target),
+              q = messages.find((x) => x.id === m.quoteImage),
+              r = messages.find((x) => x.id === m.reply)
+            const mentionNames = m.mentions.map(
+              (id) => people.find((p) => p.id === id)?.name || '退会済みメンバー',
+            )
+            const missingNames = mentionNames.filter((name) => !m.body.includes('@' + name))
+            const oldVersion = referred && m.targetVersion !== referred.version
+            const showTarget =
+              m.target && (!referred || !m.body.includes('@' + referred.name) || m.from || oldVersion)
+            return (
+              <article className="collab-message" key={m.id} data-mine={!!m.mine}>
+                <div className="collab-message-header">
+                  <ProfileAvatar src={avatar(access, m.iconVersion)} />
+                  <strong>{m.name}</strong>
+                  <small>
+                    {new Date(m.created).toLocaleTimeString('ja-JP', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
                   </small>
-                )}
-                {!!missingNames.length && (
-                  <div className="collab-mentions">
-                    {missingNames.map((name, i) => (
-                      <span key={i}>@{name}</span>
-                    ))}
-                  </div>
-                )}
-                {!!m.body && <div className="collab-body">{m.body}</div>}
-                {m.attachment && <AttachmentView access={access} m={m} />}
-                {q?.attachment && <AttachmentView access={access} m={q} annotation={m.annotation} />}
-              </div>
-              {menu === m.id && (
-                <div className="collab-message-menu" role="menu" aria-label="メッセージ操作">
-                  {writable && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setReply(m.id)
-                        setMenu(undefined)
-                        editor.current?.focus()
-                      }}
-                    >
-                      <ArrowBendUpLeft />
-                      返信
-                    </button>
+                  {m.edited && <small>編集済み</small>}
+                  <Icon
+                    className="collab-message-trigger"
+                    label="メッセージ操作"
+                    size="icon-sm"
+                    aria-haspopup="menu"
+                    aria-expanded={menu === m.id}
+                    onClick={() => {
+                      cancelHold()
+                      setMenu(menu === m.id ? undefined : m.id)
+                    }}
+                  >
+                    <DotsThreeVertical weight="bold" />
+                  </Icon>
+                </div>
+                <div
+                  className="collab-bubble"
+                  tabIndex={0}
+                  aria-label={m.name + 'のメッセージ'}
+                  onContextMenu={(e) => {
+                    e.preventDefault()
+                    cancelHold()
+                    setMenu(m.id)
+                  }}
+                  onPointerDown={(e) => {
+                    if (e.button !== 0 || (e.target as HTMLElement).closest('button,a')) return
+                    pointerStart.current = { x: e.clientX, y: e.clientY }
+                    cancelHold()
+                    hold.current = setTimeout(() => {
+                      setMenu(m.id)
+                      hold.current = undefined
+                    }, 500)
+                  }}
+                  onPointerMove={(e) => {
+                    if (
+                      Math.hypot(
+                        e.clientX - pointerStart.current.x,
+                        e.clientY - pointerStart.current.y,
+                      ) > 10
+                    )
+                      cancelHold()
+                  }}
+                  onPointerUp={cancelHold}
+                  onPointerCancel={cancelHold}
+                  onPointerLeave={cancelHold}
+                  onKeyDown={(e) => {
+                    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+                      e.preventDefault()
+                      setMenu(m.id)
+                    }
+                  }}
+                >
+                  {r && (
+                    <blockquote>
+                      {r.deleted ? '削除されたメッセージ' : r.name + '：' + r.body}
+                    </blockquote>
                   )}
-                  {!!m.body && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setSelection(m)
-                        setMenu(undefined)
-                      }}
-                    >
-                      <ListNumbers />
-                      部分選択
-                    </button>
+                  {showTarget && (
+                    <small className="collab-target">
+                      {referred?.name || '削除済み項目'}
+                      {m.from ? ' · ' + m.from + '〜' + m.to + '行' : ''}
+                      {oldVersion ? '（旧版へのコメント）' : ''}
+                    </small>
                   )}
-                  {!!m.body && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={async () => {
-                        try {
-                          await navigator.clipboard.writeText(m.body)
+                  {!!missingNames.length && (
+                    <div className="collab-mentions">
+                      {missingNames.map((name, i) => (
+                        <span key={i}>@{name}</span>
+                      ))}
+                    </div>
+                  )}
+                  {!!m.body && <div className="collab-body">{m.body}</div>}
+                  {m.attachment && <AttachmentView access={access} m={m} />}
+                  {q?.attachment && <AttachmentView access={access} m={q} annotation={m.annotation} />}
+                </div>
+                {menu === m.id && (
+                  <div className="collab-message-menu" role="menu" aria-label="メッセージ操作">
+                    {writable && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setReply(m.id)
                           setMenu(undefined)
-                        } catch {
+                          editor.current?.focus()
+                        }}
+                      >
+                        <ArrowBendUpLeft />
+                        返信
+                      </button>
+                    )}
+                    {!!m.body && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
                           setSelection(m)
                           setMenu(undefined)
-                        }
-                      }}
-                    >
-                      <Copy />
-                      コピー
+                        }}
+                      >
+                        <ListNumbers />
+                        部分選択
+                      </button>
+                    )}
+                    {!!m.body && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(m.body)
+                            setMenu(undefined)
+                          } catch {
+                            setSelection(m)
+                            setMenu(undefined)
+                          }
+                        }}
+                      >
+                        <Copy />
+                        コピー
+                      </button>
+                    )}
+                    {writable && imageMime(m.attachment?.mime) && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          quoteImage(m)
+                          setMenu(undefined)
+                        }}
+                      >
+                        <PencilSimple />
+                        画像を引用
+                      </button>
+                    )}
+                    {writable && m.mine && (
+                      <>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setMenu(undefined)
+                            setEditing(m)
+                          }}
+                        >
+                          <PencilSimple /> 編集
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="collab-delete-action"
+                          onClick={() => {
+                            setMenu(undefined)
+                            setDeleting(m)
+                          }}
+                        >
+                          <Trash /> 削除
+                        </button>
+                      </>
+                    )}
+                    <button type="button" role="menuitem" onClick={() => setMenu(undefined)}>
+                      <X />
+                      閉じる
                     </button>
-                  )}
-                  {writable && imageMime(m.attachment?.mime) && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        quoteImage(m)
-                        setMenu(undefined)
-                      }}
-                    >
-                      <PencilSimple />
-                      画像を引用
-                    </button>
-                  )}
-                  <button type="button" role="menuitem" onClick={() => setMenu(undefined)}>
-                    <X />
-                    閉じる
-                  </button>
-                </div>
-              )}
-            </article>
-          )
-        })}
+                  </div>
+                )}
+              </article>
+            )
+          })}
       </div>
+      {editing && (
+        <Form
+          title="メッセージを編集"
+          close={() => setEditing(undefined)}
+          action="保存"
+          submit={async (f) => {
+            const updated = await request<ProjectMessage>(
+              access,
+              'messages/' + editing.id,
+              json('PATCH', { cursor: editing.cursor, body: String(f.get('body') || '') }),
+            )
+            merge([updated])
+            void pull()
+          }}
+        >
+          <Textarea
+            name="body"
+            aria-label="メッセージ本文"
+            defaultValue={editing.body}
+            rows={5}
+            maxLength={4000}
+            autoFocus
+            required={!editing.attachment && !editing.quoteImage}
+          />
+        </Form>
+      )}
+      {deleting && (
+        <Form
+          title="メッセージを削除しますか？"
+          close={() => setDeleting(undefined)}
+          action="削除"
+          danger
+          submit={async () => {
+            const removed = await request<ProjectMessage>(
+              access,
+              'messages/' + deleting.id,
+              json('DELETE', { cursor: deleting.cursor }),
+            )
+            merge([removed])
+            if (reply === removed.id) setReply('')
+            void pull()
+          }}
+        >
+          <p>すべての参加者のチャットから削除されます。元に戻すことはできません。</p>
+        </Form>
+      )}
       {selection && (
         <div className="collab-selection" role="dialog" aria-label="部分選択">
           <div className="collab-inline">

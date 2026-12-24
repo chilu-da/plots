@@ -115,6 +115,37 @@ async function findMessage(a: Access, id: string) {
   if (!row) unavailable()
   return message(row)
 }
+// A mutation receives a fresh AUTOINCREMENT cursor, delivering it to clients
+// that already pulled the old message. Keep the original display order.
+async function mutateMessage(a: Access, id: string, expected: number, body?: string) {
+  canWrite(a)
+  const current = await findMessage(a, id)
+  if (!current.mine) fail(403, '自分のメッセージのみ変更できます。')
+  if (current.deleted) unavailable()
+  if (current.cursor !== expected) fail(409, 'メッセージが変更されています。開き直してください。')
+  if (body !== undefined && !body && !current.attachment && !current.quoteImage)
+    fail(400, 'メッセージを入力してください。')
+  const { cursor, id: _id, name, created, iconVersion, mine, body: previous, ...metadata } = current
+  const details =
+    body === undefined
+      ? { order: current.order ?? cursor, mentions: [], deleted: true }
+      : { ...metadata, order: current.order ?? cursor, edited: Date.now() }
+  // INSERT ... ON CONFLICT allocates a fresh sequence value even though the
+  // stable message ID already exists. The conditional SELECT checks concurrency.
+  const result = await a.s.db
+    .prepare(
+      `
+    INSERT INTO project_messages(workspace,id,project,actor,name,body,created,details)
+    SELECT workspace,id,project,actor,name,?,created,? FROM project_messages
+    WHERE workspace=? AND project=? AND id=? AND actor=? AND cursor=?
+    ON CONFLICT(id) DO UPDATE SET cursor=excluded.cursor,body=excluded.body,details=excluded.details
+  `,
+    )
+    .bind(body ?? '', JSON.stringify(details), a.s.workspace, a.project.id, id, a.actor!.actor, expected)
+    .run()
+  if (!result.meta.changes) fail(409, 'メッセージが変更されています。開き直してください。')
+  return findMessage(a, id)
+}
 async function storage(a: Access, location?: string) {
   if (location?.startsWith('gas:')) return gasStorage(a.s)
   const stored = a.s.storage ?? (await connectedDrive(a.s))
@@ -578,6 +609,22 @@ export function collaboration<E extends object>(
       .all<MessageRow>()
     return c.json(results.map(message))
   })
+  app.patch('/:mode/:id/messages/:message', async (c) => {
+    const a = c.var.access
+    canWrite(a)
+    const input = z
+      .strictObject({ body: z.string().trim().max(4000), cursor: z.int().positive() })
+      .parse(await c.req.json())
+    return c.json(
+      await mutateMessage(a, idSchema.parse(c.req.param('message')), input.cursor, input.body),
+    )
+  })
+  app.delete('/:mode/:id/messages/:message', async (c) => {
+    const a = c.var.access
+    canWrite(a)
+    const input = z.strictObject({ cursor: z.int().positive() }).parse(await c.req.json())
+    return c.json(await mutateMessage(a, idSchema.parse(c.req.param('message')), input.cursor))
+  })
   app.post('/:mode/:id/messages', async (c) => {
     const a = c.var.access
     canWrite(a)
@@ -593,7 +640,7 @@ export function collaboration<E extends object>(
       if (input.from && (target.kind !== 'note' || input.to! > noteLines(target).length))
         fail(422, 'メモの行範囲を確認してください。')
     }
-    if (input.reply) await findMessage(a, input.reply)
+    if (input.reply && (await findMessage(a, input.reply)).deleted) unavailable()
     if (input.quoteImage) {
       const quote = await findMessage(a, input.quoteImage)
       if (!quote.attachment?.mime.match(/^image\/(png|jpeg|gif|webp)$/))

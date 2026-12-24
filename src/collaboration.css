@@ -494,3 +494,19 @@
   border-radius: 14px;
   box-shadow: 0 10px 40px #0004;
 }
+
+.collab-message-trigger {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 4px;
+  color: var(--muted-foreground);
+}
+.collab-message-trigger svg {
+  width: 18px;
+  height: 18px;
+}
+.collab-message-menu .collab-delete-action {
+  color: var(--destructive);
+}
