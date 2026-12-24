@@ -12,7 +12,7 @@ Mac 用のローカル環境と、Cloudflare Workers / D1 へ配備する構成�
 | [D1 の料金](https://developers.cloudflare.com/d1/platform/pricing/) と [制限](https://developers.cloudflare.com/d1/platform/limits/) | Free は1日500万行読み取り、10万行書き込み、合計5 GB、1 DB 500 MB、Time Travel は7日間。索引・履歴・キャッシュの増加も監視する。 |
 | [Cloudflare Access](https://www.cloudflare.com/plans/zero-trust-services/) | 個人用の Free プランと本人限定のポリシーを選択する。 |
 | [Google Drive API](https://developers.google.com/workspace/drive/api/guides/quotas) | Standard Tier を維持する。Scaled Tier には切り替えない。残容量、他のアプリと共有する使用量、適用中の上限を確認する。 |
-| [Figma](https://developers.figma.com/docs/rest-api/rate-limits/) | Starter のファイル内容取得には月数回程度の厳しい制限がある。手動取得し、同一の登録 URL を7日間キャッシュする。 |
+| [Figma](https://developers.figma.com/docs/rest-api/rate-limits/) | Starter のファイル内容取得には月数回程度の厳しい制限がある。ファイルを開いたときに取得し、同一の登録 URL のファイル内容は7日間キャッシュする。 |
 
 有料プランの有効化、R2 の作成、従量課金への自動移行は実装していない。無料枠はサービス側で強制される構成を使う。アプリは契約の有料・無料を自動判定できない。上限や契約が不明な環境には接続しない。Drive の空き容量不足、認証・利用制限、D1 への書き込み失敗時はキューに変更を残す。外部サービス側で上限を確認し、解消後に「設定 → 同期 → 再試行」を使う。
 
@@ -46,7 +46,7 @@ Firebase Authentication の Spark プランで Google とメール／パスワ�
 | 接続先 | 初回の登録 |
 | --- | --- |
 | GitHub | GitHub App を登録し、Setup URL を `<origin>/api/integrations/github/callback` に設定する。GITHUB_APP_SLUG、GITHUB_APP_ID、GITHUB_APP_PRIVATE_KEY、GITHUB_INSTALL_ACCOUNT を設定する。秘密鍵は PKCS#8 PEM を使う。利用するリポジトリだけを App に許可し、必要な読み取り権限を付与する。[GitHub App のインストールトークン](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app) |
-| Figma | OAuth アプリに `<origin>/api/integrations/figma/callback` を登録し、FIGMA_CLIENT_ID と FIGMA_CLIENT_SECRET を設定する。スコープは file_content:read。Starter の制限内でファイル名とフレームを手動取得する。[Figma OAuth](https://developers.figma.com/docs/rest-api/oauth-apps/) |
+| Figma | OAuth アプリに `<origin>/api/integrations/figma/callback` を登録し、FIGMA_CLIENT_ID と FIGMA_CLIENT_SECRET を設定する。ファイルは file_content:read、プロジェクト候補は下記の構成で追加する。[Figma OAuth](https://developers.figma.com/docs/rest-api/oauth-apps/) |
 | Cloudflare | [Cloudflare OAuth クライアント](https://developers.cloudflare.com/fundamentals/oauth/) に `<origin>/api/integrations/cloudflare/callback` を登録する。対象 Cloudflare アカウントの ID、クライアント ID、シークレットを CLOUDFLARE_OAUTH_ACCOUNT、CLOUDFLARE_OAUTH_CLIENT_ID、CLOUDFLARE_OAUTH_CLIENT_SECRET に設定する。所有者は「接続」で読み取り権限を認可する。 |
 | Google Drive | 専用の OAuth アプリに `<origin>/api/integrations/drive/callback` を登録する。DRIVE_CLIENT_ID と DRIVE_CLIENT_SECRET を設定し、Google 側の Standard Tier を確認して DRIVE_TIER を standard に設定する。drive.file の同意後に専用フォルダを作成する。[Drive の権限](https://developers.google.com/workspace/drive/api/guides/api-specific-auth) · [再開可能な転送](https://developers.google.com/workspace/drive/api/guides/manage-uploads) |
 
@@ -57,3 +57,15 @@ Firebase Authentication の Spark プランで Google とメール／パスワ�
 ## 復旧と未検証事項
 
 Mac の日次世代保存はローカル専用。クラウド版では D1 Time Travel と手動 ZIP のほかに、独立した日次退避、自動世代管理、大規模データの移行・復元試験が残る。Time Travel で DB だけを戻しても Drive 側の欠損は直らない。復元時は新しい環境へ隔離し、古いカーソルと競合しないよう replica.generation を更新して、未送信分も別途保全する。テスト環境で実際のプラン、CPU 時間、API 権限、消費量、監査、復旧経路を確認するまで本番利用を前提としない。
+
+
+### プロジェクトから連携する
+
+「連携 → 連携先を追加」で接続済みサービスの候補を選ぶ。対象を登録しても共有範囲やサービス側の権限は変えない。公開アプリでは外部データの取得・対象選択はワークスペース所有者だけが行える。
+
+- **GitHub**: 元のワークスペースで専用GitHub Appが構成済みなら、選択インストールしたリポジトリが候補になる。PR・Issue・ブランチ・コミットの読み取りには必要なRepository permissionsのみ与える。マージは別途明示的に外部操作を有効にした場合だけ。個人ワークスペース、およびApp未設定の構成では、既存のGITHUB_LOGIN_CLIENT_ID/SECRETとINTEGRATION_KEYで公開リポジトリの読取専用連携ができる。本人が「連携する」からGitHubを許可する。ログインだけでは連携しない。OAuthコールバックは既存の `/auth/github/callback`、認可要求はログインと別のstate・PKCE・workspaceに紐づく。アプリはprivateリポジトリと外部書き込みを許可しない。
+- **Figma**: [Folders API](https://developers.figma.com/docs/rest-api/folders-endpoints/) の仕様上、チームIDは自動取得できない。公開OAuthはプロジェクト（folder）一覧の列挙不可。運営者が `FIGMA_PROJECT_IDS` に編集対象の数値IDを登録し、OAuthアプリに `folder_metadata:read` を許可する。Plotは利用者の権限で名前と件数を取得できたプロジェクトのみを候補にする。専用チームのprivate OAuthは `FIGMA_TEAM_IDS`（カンマ区切り）と `folders:read` を指定すると、そのチームで閲覧可能なプロジェクトを選べ、ファイルも確認できる。スコープを増やした後は既存の接続を再認可する。ファイル用の旧連携は保持する。
+- **Google Drive**: Drive OAuthクライアント、Drive API、Standard Tierを設定して `drive.file` に同意する。Plotに個別に許可したファイルだけを一覧に表示。既存ファイルの初回選択は同じCloudプロジェクトでGoogle Picker APIを有効にし、許可済みJavaScriptオリジンに本番オリジンを登録する。公開可能なブラウザ用キーを本番オリジン/Picker APIに制限し `DRIVE_PICKER_API_KEY`、そのプロジェクト番号を `DRIVE_PROJECT_NUMBER` に設定する。サーバー側のrefresh/access tokenやclient_secretはクライアントに転送しない。ブラウザの短寿命認可はGoogleのPickerだけで使う。選択後、サーバーがworkspaceの接続でそのIDを再確認する。[Google Picker](https://developers.google.com/workspace/drive/picker/guides/overview)
+- **Cloudflare**: 同意した対象アカウントのPagesプロジェクト・Workersを候補表示。読み取り連携を許可しても再デプロイ権限は増えない。
+
+サービスの機密設定や外部アカウントの同意はリポジトリには含まない。設定に表示される「接続済み」は保存された接続を表し、アクセスの失効や外部サービスの障害は対象の読み込み時に区別して表示する。

@@ -28,6 +28,7 @@ export const services = {
   github: 'GitHub',
   pages: 'Cloudflare Pages',
   worker: 'Cloudflare Workers',
+  drive: 'Google Drive',
   figma: 'Figma / FigJam',
 } as const
 export const idSchema = z.uuid()
@@ -45,6 +46,9 @@ export function validService(provider: string, value: string) {
       /^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[\w.-]{1,100}$/.test(value) &&
       !['.', '..'].includes(value.split('/')[1])
     )
+  if (provider === 'drive') return /^[a-zA-Z0-9_-]{1,180}$/.test(value)
+  if (provider === 'figma' && /^https:\/\/www\.figma\.com\/files\/project\/\d{1,24}$/.test(value))
+    return true
   if (provider === 'figma')
     return (
       safeURL(value) &&

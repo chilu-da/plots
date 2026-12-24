@@ -22,7 +22,6 @@ import {
   Icon,
   link,
   matches,
-  Modal,
   Remove,
   Search,
   size,
@@ -30,6 +29,7 @@ import {
 } from './ui'
 import { uid } from '../shared/model'
 import { context } from './lists'
+import { DetailPane } from './side-detail'
 
 export function picture(file: Entry) {
   return /^image\/(jpeg|png|gif|webp|avif)$/.test(file.mime || '')
@@ -56,7 +56,7 @@ export function Picture({ file }: { file: Entry }) {
   ) : null
 }
 function Preview({ i, close }: { i: Entry; close: () => void }) {
-  const [text, set] = useState('')
+  const [text, set] = useState<string>()
   const [versions, setVersions] = useState<Entry[]>([])
   const [error, show] = useState('')
   const [more, next] = useState(i.version > 1)
@@ -81,18 +81,34 @@ function Preview({ i, close }: { i: Entry; close: () => void }) {
   }
   const plain = /^(text\/|application\/json)/.test(i.mime || '') && i.bytes! <= 1024 * 1024
   useEffect(() => {
+    let active = true
+    set(undefined)
+    show('')
     if (plain)
       readFile(i)
         .then((b) => b.text())
-        .then(set)
-        .catch((e) => set(message(e)))
-  }, [])
+        .then((value) => {
+          if (active) set(value)
+        })
+        .catch((e) => {
+          if (active) show(message(e))
+        })
+    return () => {
+      active = false
+    }
+  }, [i.id, i.hash, plain])
   return (
-    <Modal title={i.name} close={close}>
+    <DetailPane title={i.name} onClose={close}>
       {picture(i) ? (
         <Picture file={i} />
       ) : plain ? (
-        <pre className="whitespace-pre-wrap">{text}</pre>
+        <div className="preview-text">
+          {text !== undefined ? (
+            <pre className="whitespace-pre-wrap">{text}</pre>
+          ) : (
+            !error && <span role="status">読み込み中</span>
+          )}
+        </div>
       ) : (
         <span>プレビュー対象外の形式またはサイズです。</span>
       )}
@@ -142,7 +158,7 @@ function Preview({ i, close }: { i: Entry; close: () => void }) {
         </Button>
       )}
       {error && <p role="alert">{error}</p>}
-    </Modal>
+    </DetailPane>
   )
 }
 function Move({
@@ -223,11 +239,13 @@ export function Files({
   p,
   folder,
   selected,
+  previewId,
 }: {
   d: Data
   p?: Entry
   folder?: Entry
   selected: string
+  previewId: string
 }) {
   const [q, query] = useState(''),
     [picked, pick] = useState<string[]>([]),
@@ -236,7 +254,34 @@ export function Files({
     [errors, show] = useState<string[]>([])
   const input = useRef<HTMLInputElement>(null)
   const [replace, setReplace] = useState<Entry>()
-  const [preview, open] = useState<Entry>()
+  function open(id: string) {
+    const [path, query] = location.hash.split('?')
+    const params = new URLSearchParams(query)
+    if (id) {
+      params.set('preview', id)
+      const dest = path + '?' + params.toString()
+      if (dest === location.hash) return
+      sessionStorage.setItem('scroll:' + location.hash.slice(1), String(window.scrollY))
+      if ((document.querySelector('main')?.clientWidth ?? 0) > 880)
+        sessionStorage.setItem('scroll:' + dest.slice(1), String(window.scrollY))
+      if (previewId) history.replaceState(history.state, '', dest)
+      else history.pushState({ plotFilePreview: true }, '', dest)
+    } else if (history.state?.plotFilePreview) {
+      history.back()
+      return
+    } else {
+      params.delete('preview')
+      if (selected) params.delete('select')
+      history.replaceState(history.state, '', path + (params.size ? '?' + params.toString() : ''))
+    }
+    window.dispatchEvent(new Event('projects:navigate'))
+  }
+  const delegatedPreview = previewId || selected
+  const preview = delegatedPreview
+    ? available(d).find(
+        (i) => i.id === delegatedPreview && i.kind === 'file' && (!p || i.project === p.id),
+      )
+    : undefined
   const [drag, setDrag] = useState(false)
   const scope = folder?.project ?? p?.id
   const rows = available(d)
@@ -269,7 +314,7 @@ export function Files({
   const reset = () => pick([])
   return (
     <section
-      className={drag ? 'drag files' : 'files'}
+      className={'files split-view' + (drag ? ' drag' : '') + (preview ? ' has-detail' : '')}
       onDragOver={(e) => {
         e.preventDefault()
         setDrag(true)
@@ -281,165 +326,173 @@ export function Files({
         void add([...e.dataTransfer.files])
       }}
     >
-      <div className="bar">
-        <Search
-          value={q}
-          change={(s) => {
-            query(s)
-            reset()
-          }}
-          label="ファイル・フォルダを検索"
-        />
-        {editable() && (
-          <div className="tools ml-auto">
-            <Icon label="フォルダを作成" onClick={() => set('folder')}>
-              <FolderPlus />
-            </Icon>
-            <Button
-              disabled={!!busy}
-              onClick={() => {
-                setReplace(undefined)
-                input.current?.click()
-              }}
-            >
-              <UploadSimple />
-              アップロード
-            </Button>
-            <input
-              ref={input}
-              aria-label="ファイルを選択"
-              type="file"
-              multiple={!replace}
-              hidden
-              onChange={(e) => {
-                void add(Array.from(e.target.files || []), replace)
-                e.target.value = ''
-              }}
-            />
+      <div className="split-primary">
+        <div className="bar">
+          <Search
+            value={q}
+            change={(s) => {
+              query(s)
+              reset()
+            }}
+            label="ファイル・フォルダを検索"
+          />
+          {editable() && (
+            <div className="tools ml-auto">
+              <Icon label="フォルダを作成" onClick={() => set('folder')}>
+                <FolderPlus />
+              </Icon>
+              <Button
+                disabled={!!busy}
+                onClick={() => {
+                  setReplace(undefined)
+                  input.current?.click()
+                }}
+              >
+                <UploadSimple />
+                アップロード
+              </Button>
+              <input
+                ref={input}
+                aria-label="ファイルを選択"
+                type="file"
+                multiple={!replace}
+                hidden
+                onChange={(e) => {
+                  void add(Array.from(e.target.files || []), replace)
+                  e.target.value = ''
+                }}
+              />
+            </div>
+          )}
+        </div>
+        {crumbs.length > 0 && !q && (
+          <div className="tools mb-5">
+            <a href={p ? '#/p/' + p.id + '/files' : '#/files'}>ファイル</a>
+            {crumbs.map((i) => (
+              <span className="tools" key={i.id}>
+                <CaretRight />
+                <a href={link(i)}>{i.name}</a>
+              </span>
+            ))}
           </div>
         )}
-      </div>
-      {crumbs.length > 0 && !q && (
-        <div className="tools mb-5">
-          <a href={p ? '#/p/' + p.id + '/files' : '#/files'}>ファイル</a>
-          {crumbs.map((i) => (
-            <span className="tools" key={i.id}>
-              <CaretRight />
-              <a href={link(i)}>{i.name}</a>
-            </span>
-          ))}
-        </div>
-      )}
-      {busy && <p role="status">読み込み中　{busy}</p>}
-      {errors.map((e, k) => (
-        <p role="alert" key={k}>
-          {e}
-        </p>
-      ))}
-      {!!chosen.length && (
-        <div className="tools mb-4">
-          <span>{chosen.length}件選択中</span>
-          <Button variant="ghost" onClick={() => set('move')}>
-            移動
-          </Button>
-          <Button variant="ghost" onClick={() => set('remove')}>
-            <Trash />
-            ゴミ箱に移す
-          </Button>
-          <Button variant="ghost" onClick={reset}>
-            選択を解除
-          </Button>
-        </div>
-      )}
-      {!rows.length ? (
-        <Empty>{q ? '条件に合うファイルはありません' : 'ファイルはありません'}</Empty>
-      ) : (
-        rows.map((i) => {
-          const pending = d.pending.find((x) => x.data.id === i.id)
-          return (
-            <div
-              className="row file"
-              key={i.id}
-              data-selected={selected === i.id || picked.includes(i.id)}
-            >
-              {editable() && (
-                <label className="tick">
-                  <input
-                    aria-label={i.name + 'を選択'}
-                    type="checkbox"
-                    checked={picked.includes(i.id)}
-                    onChange={(e) =>
-                      pick(e.target.checked ? [...picked, i.id] : picked.filter((x) => x !== i.id))
-                    }
-                  />
-                </label>
-              )}
-              <div className="grow min-w-0">
-                {i.kind === 'folder' ? (
-                  <a className="name" href={link(i)}>
-                    <Folder size={22} />
-                    {i.name}
-                  </a>
-                ) : (
-                  <button className="name" onClick={() => open(i)}>
-                    <FileIcon size={22} />
-                    {i.name}
-                  </button>
+        {busy && <p role="status">読み込み中　{busy}</p>}
+        {errors.map((e, k) => (
+          <p role="alert" key={k}>
+            {e}
+          </p>
+        ))}
+        {!!chosen.length && (
+          <div className="tools mb-4">
+            <span>{chosen.length}件選択中</span>
+            <Button variant="ghost" onClick={() => set('move')}>
+              移動
+            </Button>
+            <Button variant="ghost" onClick={() => set('remove')}>
+              <Trash />
+              ゴミ箱に移す
+            </Button>
+            <Button variant="ghost" onClick={reset}>
+              選択を解除
+            </Button>
+          </div>
+        )}
+        {!rows.length ? (
+          <Empty>{q ? '条件に合うファイルはありません' : 'ファイルはありません'}</Empty>
+        ) : (
+          rows.map((i) => {
+            const pending = d.pending.find((x) => x.data.id === i.id)
+            return (
+              <div
+                className="row file"
+                key={i.id}
+                data-selected={selected === i.id || picked.includes(i.id)}
+              >
+                {editable() && (
+                  <label className="tick">
+                    <input
+                      aria-label={i.name + 'を選択'}
+                      type="checkbox"
+                      checked={picked.includes(i.id)}
+                      onChange={(e) =>
+                        pick(e.target.checked ? [...picked, i.id] : picked.filter((x) => x !== i.id))
+                      }
+                    />
+                  </label>
                 )}
-                <small>
-                  {!p && context(i, d) + '　'}
-                  {i.kind === 'file' && size(i.bytes!)}{' '}
-                  {pending &&
-                    (pending.error
-                      ? '未送信'
-                      : pending.progress
-                        ? '転送済み ' + size(pending.progress)
-                        : '送信待ち')}
-                </small>
-              </div>
-              <div className="tools gap-0">
-                {i.kind === 'file' && (
-                  <>
-                    <Icon
-                      label={i.name + 'をダウンロード'}
-                      onClick={() => readFile(i).then((b) => download(b, i.name))}
+                <div className="grow min-w-0">
+                  {i.kind === 'folder' ? (
+                    <a className="name" href={link(i)}>
+                      <Folder size={22} />
+                      {i.name}
+                    </a>
+                  ) : (
+                    <button
+                      className="name"
+                      aria-expanded={preview?.id === i.id}
+                      onClick={() => open(i.id)}
                     >
-                      <DownloadSimple />
-                    </Icon>
-                    {editable() && (
+                      <FileIcon size={22} />
+                      {i.name}
+                    </button>
+                  )}
+                  <small>
+                    {!p && context(i, d) + '　'}
+                    {i.kind === 'file' && size(i.bytes!)}{' '}
+                    {pending &&
+                      (pending.error
+                        ? '未送信'
+                        : pending.progress
+                          ? '転送済み ' + size(pending.progress)
+                          : '送信待ち')}
+                  </small>
+                </div>
+                <div className="tools gap-0">
+                  {i.kind === 'file' && (
+                    <>
                       <Icon
-                        label="新しい版をアップロード"
-                        onClick={() => {
-                          setReplace(i)
-                          if (input.current) {
-                            input.current.multiple = false
-                            input.current.click()
-                          }
-                        }}
+                        label={i.name + 'をダウンロード'}
+                        onClick={() => readFile(i).then((b) => download(b, i.name))}
                       >
-                        <FileArrowUp />
+                        <DownloadSimple />
                       </Icon>
-                    )}
-                  </>
-                )}
-                <Actions i={i} d={d} />
+                      {editable() && (
+                        <Icon
+                          label="新しい版をアップロード"
+                          onClick={() => {
+                            setReplace(i)
+                            if (input.current) {
+                              input.current.multiple = false
+                              input.current.click()
+                            }
+                          }}
+                        >
+                          <FileArrowUp />
+                        </Icon>
+                      )}
+                    </>
+                  )}
+                  <Actions i={i} d={d} />
+                </div>
               </div>
-            </div>
-          )
-        })
+            )
+          })
+        )}
+        {mode === 'folder' && (
+          <Editor
+            item={{ id: uid(), kind: 'folder', name: '', parent: folder?.id, project: scope }}
+            d={d}
+            close={() => set('')}
+          />
+        )}
+        {mode === 'move' && <Move d={d} items={chosen} after={reset} close={() => set('')} />}
+        {mode === 'remove' && chosen.length > 0 && (
+          <Remove items={chosen} after={reset} close={() => set('')} />
+        )}
+      </div>
+      {preview && (
+        <Preview key={preview.id + ':' + preview.version} i={preview} close={() => open('')} />
       )}
-      {mode === 'folder' && (
-        <Editor
-          item={{ id: uid(), kind: 'folder', name: '', parent: folder?.id, project: scope }}
-          d={d}
-          close={() => set('')}
-        />
-      )}
-      {mode === 'move' && <Move d={d} items={chosen} after={reset} close={() => set('')} />}
-      {mode === 'remove' && chosen.length > 0 && (
-        <Remove items={chosen} after={reset} close={() => set('')} />
-      )}
-      {preview && <Preview i={preview} close={() => open(undefined)} />}
     </section>
   )
 }

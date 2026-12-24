@@ -8,31 +8,41 @@ import {
   Trash,
   House,
   Folder,
-  Files as FilesIcon,
-  ListChecks,
+  FileText,
+  CheckSquare,
   NotePencil,
   CloudWarning,
   IconContext,
   CaretRight,
+  SquaresFour,
+  Plugs,
 } from '@phosphor-icons/react'
 import '@fontsource-variable/noto-sans-jp'
 import './style.css'
 import { start, useData, session, message, watch, sync, syncState, type Data, isOwner } from './data'
-import { Settings, applyTheme } from './settings'
-import { BackLink, Button, Empty, Heading, Icon, link, available } from './ui'
+import { Settings, applyTheme, sections as settingsSections } from './settings'
+import { Button, Empty, Heading, Icon, link, available } from './ui'
 import { Dialog, DialogContent, DialogTitle } from './components/ui/dialog'
 import { Collection, Overview, Projects, Tasks, sections } from './lists'
 import { Files } from './files'
 import { Canvas } from './canvas'
 import { Connections } from './services'
+import { integrationNames } from './integrations'
 import { HeaderSearch } from './search'
 import { AccountMenu, Login } from './account'
 import { Brand } from './brand'
 
 applyTheme()
 const nav = { projects: 'プロジェクト', files: 'ファイル', tasks: 'タスク', notes: 'メモ' }
-const navIcons = { projects: Folder, files: FilesIcon, tasks: ListChecks, notes: NotePencil }
+const navIcons = { projects: Folder, files: FileText, tasks: CheckSquare, notes: NotePencil }
 const tabs = { overview: '概要', files: 'ファイル', tasks: 'タスク', notes: 'メモ', connections: '連携' }
+const tabIcons = {
+  overview: SquaresFour,
+  files: FileText,
+  tasks: CheckSquare,
+  notes: NotePencil,
+  connections: Plugs,
+}
 const home = '#/projects'
 const pages = [
   ['projects', 'ホーム', House],
@@ -41,7 +51,7 @@ const pages = [
   ['settings/audit', '変更履歴', ClockCounterClockwise],
   ['trash', 'ゴミ箱', Trash],
 ] as const
-function Side({ d, hash }: { d: Data; hash: string }) {
+function Side({ d, hash, project }: { d: Data; hash: string; project: boolean }) {
   return (
     <nav className="side" aria-label="サブメニュー">
       {pages
@@ -50,6 +60,7 @@ function Side({ d, hash }: { d: Data; hash: string }) {
           <a
             key={path}
             href={'#/' + path}
+            aria-label={project && path === 'projects' ? 'プロジェクト一覧に戻る' : undefined}
             aria-current={
               hash === '/' + path || (path === 'projects' && hash === '/') ? 'page' : undefined
             }
@@ -69,9 +80,42 @@ function Side({ d, hash }: { d: Data; hash: string }) {
     </nav>
   )
 }
+function FrameNav({ d, project, path }: { d: Data; project?: string; path: string }) {
+  const [, area, , tab = 'overview'] = path.split('/')
+  const links = project ? Object.entries(tabs) : Object.entries(nav)
+  return (
+    <nav className="topnav" aria-label={project ? 'プロジェクト内' : 'メイン'}>
+      {links.map(([key, label]) => {
+        if (
+          project &&
+          key === 'connections' &&
+          !isOwner() &&
+          !available(d).some((i) => i.kind === 'connection' && i.project === project)
+        )
+          return null
+        const Mark = project
+          ? tabIcons[key as keyof typeof tabIcons]
+          : navIcons[key as keyof typeof navIcons]
+        const active = project ? tab === key : (area || 'projects') === key
+        return (
+          <a
+            key={key}
+            data-area={key}
+            aria-current={active ? 'page' : undefined}
+            href={project ? '#/p/' + project + '/' + key : '#/' + key}
+          >
+            <Mark size={18} aria-hidden="true" />
+            {label}
+          </a>
+        )
+      })}
+    </nav>
+  )
+}
 function Page({ d, hash }: { d: Data; hash: string }) {
   const [path, query] = hash.split('?')
-  const selected = new URLSearchParams(query).get('select') || ''
+  const params = new URLSearchParams(query)
+  const selected = params.get('select') || ''
   const [, area, id, tab = 'overview', sub] = path.split('/')
   const p = area === 'p' ? available(d).find((i) => i.id === id && i.kind === 'project') : undefined
   if (area === 'p' && !p)
@@ -96,27 +140,8 @@ function Page({ d, hash }: { d: Data; hash: string }) {
     : undefined
   return (
     <>
-      {p ? (
-        <>
-          <BackLink href="#/projects" label="プロジェクト一覧に戻る" />
-          <Heading title={p.name} />
-          <nav className="subnav" aria-label="プロジェクト内">
-            {Object.entries(tabs)
-              .filter(
-                ([v]) =>
-                  v !== 'connections' ||
-                  isOwner() ||
-                  d.all.some((i) => i.kind === 'connection' && i.project === p.id && !i.deleted),
-              )
-              .map(([v, l]) => (
-                <a key={v} href={'#/p/' + id + '/' + v} aria-current={v === tab ? 'page' : undefined}>
-                  {l}
-                </a>
-              ))}
-          </nav>
-        </>
-      ) : (
-        ['files', 'tasks'].includes(section) && <Heading title={nav[section as keyof typeof nav]} />
+      {!p && ['files', 'tasks'].includes(section) && (
+        <Heading title={nav[section as keyof typeof nav]} />
       )}
       {section === 'tasks' ? (
         <Tasks d={d} p={p} selected={selected} />
@@ -124,7 +149,13 @@ function Page({ d, hash }: { d: Data; hash: string }) {
         folderId && !folder ? (
           <Empty>フォルダが見つかりません</Empty>
         ) : (
-          <Files d={d} p={p} folder={folder} selected={selected} />
+          <Files
+            d={d}
+            p={p}
+            folder={folder}
+            selected={selected}
+            previewId={params.get('preview') || ''}
+          />
         )
       ) : p ? (
         section === 'notes' ? (
@@ -141,6 +172,12 @@ function Page({ d, hash }: { d: Data; hash: string }) {
   )
 }
 const current = () => location.hash.slice(1) || '/projects'
+function frameKey(hash: string) {
+  const [path, query] = hash.split('?')
+  const params = new URLSearchParams(query)
+  params.delete('preview')
+  return path + (params.size ? '?' + params.toString() : '')
+}
 const narrow = matchMedia('(max-width: 820px)')
 function App() {
   const [hash, set] = useState(current),
@@ -179,7 +216,7 @@ function App() {
     const id = requestAnimationFrame(() => {
       window.scrollTo(0, Number(sessionStorage.getItem('scroll:' + hash) || 0))
       if (hash === '/search') document.querySelector<HTMLInputElement>('main input')?.focus()
-      if (hash.includes('?select='))
+      if (hash.includes('?select=') && !hash.includes('preview='))
         document.querySelector('main [data-selected=true]')?.scrollIntoView({ block: 'center' })
       else {
         const nav = document.querySelector<HTMLElement>('.topnav')
@@ -195,11 +232,23 @@ function App() {
     }
   }, [hash, !!d])
   if (!d) return <Empty>読み込み中</Empty>
-  const here = hash.split('/')[1]
+  const path = hash.split('?')[0]
+  const [, here, id, child] = path.split('/')
+  const project =
+    here === 'p' ? available(d).find((i) => i.kind === 'project' && i.id === id) : undefined
+  const settings = here === 'settings'
+  const providerTitle = ['connections', 'storage'].includes(id)
+    ? integrationNames[child as keyof typeof integrationNames]
+    : undefined
+  const frameTitle =
+    project?.name ??
+    (settings ? providerTitle || settingsSections[id as keyof typeof settingsSections] || '設定' : '')
+  const frame = project ? 'project' : settings ? 'settings' : 'workspace'
+  const tabKey = project ? child || 'overview' : settings ? id || 'overview' : here || 'projects'
   const failure = syncState.error || d.pending.find((i) => i.error)?.error
   return (
     <>
-      <header>
+      <header className="app-header" data-frame={frame} data-area={tabKey}>
         <div className="brand">
           <Icon
             label={side ? 'サイドバーを閉じる' : 'サイドバーを開く'}
@@ -208,27 +257,20 @@ function App() {
           >
             <SidebarSimple size={22} />
           </Icon>
-          {side && !mobile && (
-            <a href={home}>
-              <Brand />
-            </a>
-          )}
-        </div>
-        <nav className="topnav" aria-label="メイン">
-          {Object.entries(nav).map(([path, title]) => {
-            const NavIcon = navIcons[path as keyof typeof navIcons]
-            return (
-              <a
-                key={path}
-                aria-current={(here === 'p' ? 'projects' : here) === path ? 'page' : undefined}
-                href={'#/' + path}
-              >
-                <NavIcon size={18} aria-hidden="true" />
-                {title}
+          {frameTitle ? (
+            <h1 className="frame-title" title={frameTitle}>
+              {frameTitle}
+            </h1>
+          ) : (
+            side &&
+            !mobile && (
+              <a href={home}>
+                <Brand />
               </a>
             )
-          })}
-        </nav>
+          )}
+        </div>
+        {!settings && <FrameNav d={d} project={project?.id} path={path} />}
         <div className="tools gap-0 justify-end">
           <HeaderSearch d={d} key={hash} />
           <AccountMenu route={hash} />
@@ -246,8 +288,13 @@ function App() {
       </header>
       <div className={'shell ' + (side && !mobile ? 'expanded' : '')}>
         {!mobile && (
-          <aside inert={!side}>
-            <Side d={d} hash={hash} />
+          <aside className="workspace-sidebar" inert={!side}>
+            {!!frameTitle && side && (
+              <a className="sidebar-brand" href={home}>
+                <Brand />
+              </a>
+            )}
+            <Side d={d} hash={hash} project={!!project} />
           </aside>
         )}
         {mobile && (
@@ -257,12 +304,12 @@ function App() {
                 <Brand />
               </DialogTitle>
               <div onClick={() => toggle(false)}>
-                <Side d={d} hash={hash} />
+                <Side d={d} hash={hash} project={!!project} />
               </div>
             </DialogContent>
           </Dialog>
         )}
-        <main tabIndex={-1}>
+        <main tabIndex={-1} data-frame={frame} data-area={tabKey}>
           {session.role === 'viewer' && <small>閲覧のみ</small>}
           {error && (
             <div role="alert">
@@ -284,7 +331,7 @@ function App() {
               <Button onClick={() => sync(true)}>再試行</Button>
             </Empty>
           ) : (
-            <Page key={hash} d={d} hash={hash} />
+            <Page key={frameKey(hash)} d={d} hash={hash} />
           )}
         </main>
       </div>

@@ -13,8 +13,8 @@ import { Button } from './components/ui/button'
 import { Dialog, DialogContent, DialogTitle } from './components/ui/dialog'
 import { Input } from './components/ui/input'
 import { Textarea } from './components/ui/textarea'
-import { kinds, services, uid, validService, visible, type Entry, type Item } from '../shared/model'
-import { editable, isOwner, message, problem, save, type Draft, type Data } from './data'
+import { kinds, uid, visible, type Entry, type Item } from '../shared/model'
+import { editable, isOwner, message, save, type Draft, type Data } from './data'
 export { Button, Input, Textarea }
 export const go = (path: string) => {
   history.pushState(null, '', '#' + path)
@@ -248,7 +248,6 @@ export function Editor({
   after?: (i: Entry) => void
 }) {
   const { kind } = item
-  const [provider, pick] = useState(item.provider || 'github')
   const label = {
     project: 'プロジェクト名',
     task: 'タスク名',
@@ -282,18 +281,6 @@ export function Editor({
             project: value(f, 'project') || undefined,
           })
         if (kind === 'project') i.state = value(f, 'state') as Item['state']
-        if (kind === 'connection') {
-          i.provider = provider
-          i.target = value(f, 'target')
-          if (!validService(provider, i.target))
-            problem(
-              provider === 'figma'
-                ? 'Figma または FigJam のファイル URL を入力してください。'
-                : provider === 'github'
-                  ? '所有者名/リポジトリ名の形式で入力してください。'
-                  : 'サービス名を確認してください。',
-            )
-        }
         const [saved] = await save(i)
         after?.(saved)
       }}
@@ -367,31 +354,6 @@ export function Editor({
           )}
         </>
       )}
-      {kind === 'connection' && (
-        <>
-          <label>
-            サービス
-            <select value={provider} onChange={(e) => pick(e.target.value as typeof provider)}>
-              {Object.entries(services).map(([v, l]) => (
-                <option key={v} value={v}>
-                  {l}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            {
-              {
-                github: '所有者名/リポジトリ名',
-                worker: 'Worker 名',
-                pages: 'Pages プロジェクト名',
-                figma: 'ファイル URL',
-              }[provider]
-            }
-            <Input required name="target" defaultValue={item.target} maxLength={2000} />
-          </label>
-        </>
-      )}
       {kind !== 'connection' && (
         <label>
           タグ
@@ -444,7 +406,11 @@ export function Actions({
   if (!editable() || (i.kind === 'connection' && !isOwner())) return null
   if (i.deleted)
     return (
-      <Button variant="secondary" onClick={() => save({ ...i, deleted: false })}>
+      <Button
+        variant="secondary"
+        aria-label={i.name + 'を復元'}
+        onClick={() => save({ ...i, deleted: false })}
+      >
         <ArrowCounterClockwise />
         復元
       </Button>

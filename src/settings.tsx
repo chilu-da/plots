@@ -11,12 +11,12 @@ import {
   CircleHalf,
   ClockCounterClockwise,
   HardDrive,
-  Plugs,
+  Gear,
   ShieldCheck,
   UserCircle,
 } from '@phosphor-icons/react'
 import { type Entry } from '../shared/model'
-import { BackLink, Button, date, Empty, Heading, size } from './ui'
+import { BackLink, Button, date, Empty, size } from './ui'
 import { session, sync, syncState, isOwner, message, resolveConflict, api, type Data } from './data'
 
 export const sections = {
@@ -35,10 +35,15 @@ const sectionIcons = {
   storage: HardDrive,
   backup: Archive,
   account: UserCircle,
-  connections: Plugs,
+  connections: Gear,
   permissions: ShieldCheck,
   audit: ClockCounterClockwise,
 } satisfies Record<keyof typeof sections, typeof CircleHalf>
+const groups: { name: string; keys: (keyof typeof sections)[] }[] = [
+  { name: '表示', keys: ['appearance'] },
+  { name: 'データ', keys: ['storage', 'sync', 'backup'] },
+  { name: 'ワークスペース', keys: ['connections', 'account', 'permissions', 'audit'] },
+]
 const themes = { system: 'システム設定', light: 'ライト', dark: 'ダーク' }
 type Theme = keyof typeof themes
 const system = matchMedia('(prefers-color-scheme: dark)')
@@ -184,28 +189,38 @@ export function Settings({ d, section }: { d: Data; section?: string }) {
     sync: d.pending.length ? '未送信 ' + d.pending.length + '件' : d.last ? date(d.last) : '',
   }
   const title = sections[section as keyof typeof sections]
+  const provider = location.hash.split('?')[0].split('/')[3]
+  const deeper = !!provider && (section === 'connections' || section === 'storage')
   return (
     <div className="narrow">
-      {title && <BackLink href="#/settings" label="設定に戻る" />}
-      <Heading title={title || '設定'} />
+      <BackLink
+        href={deeper ? '#/settings/' + section : title ? '#/settings' : '#/projects'}
+        label={deeper ? title + 'に戻る' : title ? '設定に戻る' : 'プロジェクト一覧に戻る'}
+      />
       {!title &&
-        Object.entries(sections)
-          .filter(([k]) => isOwner() || !['audit', 'backup'].includes(k))
-          .map(([k, l]) => {
-            const SectionIcon = sectionIcons[k as keyof typeof sections]
-            return (
-              <a className="line" key={k} href={'#/settings/' + k}>
-                <span className="setting-name">
-                  <SectionIcon size={21} aria-hidden="true" />
-                  {l}
-                </span>
-                <span className="tools">
-                  {values[k]}
-                  <CaretRight aria-hidden="true" />
-                </span>
-              </a>
-            )
-          })}
+        groups.map((group) => {
+          const keys = group.keys.filter((k) => isOwner() || !['audit', 'backup'].includes(k))
+          return (
+            <section className="settings-group" key={group.name}>
+              <h2>{group.name}</h2>
+              {keys.map((k) => {
+                const SectionIcon = sectionIcons[k]
+                return (
+                  <a className="line" data-area={k} key={k} href={'#/settings/' + k}>
+                    <span className="setting-name">
+                      <SectionIcon size={21} aria-hidden="true" />
+                      {sections[k]}
+                    </span>
+                    <span className="tools">
+                      {values[k]}
+                      <CaretRight aria-hidden="true" />
+                    </span>
+                  </a>
+                )
+              })}
+            </section>
+          )
+        })}
       {section === 'appearance' &&
         Object.entries(themes).map(([v, l]) => (
           <button
@@ -250,7 +265,8 @@ export function Settings({ d, section }: { d: Data; section?: string }) {
           ))}
         </>
       )}
-      {section === 'storage' && (
+      {section === 'storage' && deeper && <IntegrationSettings only="drive" />}
+      {section === 'storage' && !deeper && (
         <>
           {session.storage === 'local' ? (
             <div className="line">
