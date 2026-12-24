@@ -333,7 +333,7 @@ test('Cloudflare OAuthは正規の読み取りスコープとPKCEを使い、再
   assert.equal(writes, 0)
 })
 
-test('Pagesの候補を10件ずつ最大50件取得し、最終ページ・空ページで停止する', async (t) => {
+test('Pagesの候補を初回10件だけ取得し、最終ページ・空ページで停止する', async (t) => {
   const { s, req, credential } = setup(t)
   const account = 'a'.repeat(32)
   Object.assign(s.keys, {
@@ -373,30 +373,107 @@ test('Pagesの候補を10件ずつ最大50件取得し、最終ページ・空�
   const list = async (cursor?: string) =>
     (await req('/api/resources/pages' + (cursor ? '?cursor=' + cursor : ''))).json()
   const first = await list()
-  assert.equal(first.items.length, 50)
-  assert.equal(first.next, '6')
-  assert.deepEqual(visited, [1, 2, 3, 4, 5])
-  const last = await list(first.next)
+  assert.equal(first.items.length, 10)
+  assert.equal(first.next, '2')
+  assert.deepEqual(visited, [1])
+  const last = await list('6')
   assert.equal(last.items.length, 8)
   assert.equal(last.items[0].target, 'project-50')
   assert.equal(last.next, undefined)
-  assert.deepEqual(visited, [1, 2, 3, 4, 5, 6])
+  assert.deepEqual(visited, [1, 6])
   visited.length = 0
   total = 100
   emptyPage = 2
-  const incomplete = await list()
-  assert.equal(incomplete.items.length, 10)
+  const incomplete = await list('2')
+  assert.equal(incomplete.items.length, 0)
   assert.equal(incomplete.next, undefined)
-  assert.deepEqual(visited, [1, 2])
-  visited.length = 0
-  emptyPage = 1
-  assert.deepEqual(await list(), { items: [] })
-  assert.deepEqual(visited, [1])
-  visited.length = 0
-  emptyPage = 0
-  total = 20000
-  const bounded = await list('999')
-  assert.equal(bounded.items.length, 20)
-  assert.equal(bounded.next, undefined)
-  assert.deepEqual(visited, [999, 1000])
+  assert.deepEqual(visited, [2])
+})
+
+test('GitHub一覧はPR詳細チェックを遅延し、選択したPRのみを取得する', async (t) => {
+  const { req, credential, target } = setup(t)
+  await credential('github', { token: 'read-token', publicGithub: true })
+  const id = await target('github', 'hello/open')
+  const hits: string[] = []
+  const sha = 'a'.repeat(40)
+  const pr = {
+    number: 1,
+    title: '変更',
+    state: 'open',
+    draft: false,
+    head: { sha, ref: 'dev' },
+    base: { ref: 'main' },
+  }
+  globalThis.fetch = async (input) => {
+    const u = new URL(String(input))
+    hits.push(u.pathname)
+    if (u.pathname === '/repos/hello/open') return Response.json({ private: false })
+    if (u.pathname === '/repos/hello/open/pulls') return Response.json([pr])
+    if (u.pathname === '/repos/hello/open/pulls/1') return Response.json(pr)
+    if (u.pathname === '/repos/hello/open/pulls/1/reviews') return Response.json([])
+    if (u.pathname.endsWith('/check-runs')) return Response.json({ check_runs: [] })
+    return Response.json([])
+  }
+  assert.equal((await req('/api/services/' + id, {})).status, 200)
+  assert.equal(hits.filter((h) => h.endsWith('/reviews') || h.endsWith('/check-runs')).length, 0)
+  const detail = await (await req('/api/services/' + id + '/detail?kind=PR&ref=1')).json()
+  assert.equal(detail.checks, 'チェックなし')
+  assert.equal(hits.filter((h) => h.endsWith('/reviews') || h.endsWith('/check-runs')).length, 2)
+})
+
+test('Figmaのレイヤーツリーと画像は登録済みファイルのみ。キャッシュと所有者権限を検証', async (t) => {
+  const { req, credential, target, s } = setup(t)
+  await credential('figma', { token: 'fig', expires: Date.now() + 1000000 })
+  const id = await target('figma', 'https://www.figma.com/design/fileA/Design')
+  let reads = 0,
+    renders = 0
+  globalThis.fetch = async (input, init) => {
+    const u = new URL(String(input))
+    if (u.hostname === 'api.figma.com') {
+      assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer fig')
+      if (u.pathname === '/v1/files/fileA') {
+        reads++
+        return Response.json({
+          name: '設計',
+          document: {
+            children: [
+              {
+                id: '1:1',
+                name: 'Page',
+                type: 'CANVAS',
+                children: [
+                  {
+                    id: '1:2',
+                    name: 'Button',
+                    type: 'COMPONENT',
+                    children: [{ id: '1:3', name: 'Label', type: 'TEXT' }],
+                  },
+                ],
+              },
+            ],
+          },
+        })
+      }
+      if (u.pathname === '/v1/images/fileA') {
+        renders++
+        return Response.json({ images: { '1:2': 'https://s3-alpha-sig.figma.com/preview' } })
+      }
+    }
+    assert.equal(u.href, 'https://s3-alpha-sig.figma.com/preview')
+    assert.equal(new Headers(init?.headers).get('authorization'), null)
+    return new Response(new Uint8Array([137, 80, 78, 71]), { headers: { 'Content-Type': 'image/png' } })
+  }
+  const url = '/api/services/' + id + '/figma-tree?file=fileA'
+  const tree = await (await req(url)).json()
+  assert.equal(tree.pages[0].children[0].type, 'COMPONENT')
+  assert.equal(tree.pages[0].children[0].children[0].name, 'Label')
+  assert.equal((await req(url)).status, 200)
+  assert.equal(reads, 1)
+  assert.equal((await req(url.replace('fileA', 'unrelated'))).status, 404)
+  const image = '/api/services/' + id + '/figma-image?file=fileA&node=1%3A2'
+  assert.equal((await req(image)).headers.get('content-type'), 'image/png')
+  assert.equal((await req(image)).status, 200)
+  assert.equal(renders, 1)
+  s.role = 'viewer'
+  assert.equal((await req(url)).status, 403)
 })

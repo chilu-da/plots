@@ -6,7 +6,7 @@ import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
 import { CHUNK, editSchema, idSchema, hashSchema, maxBytes, type Session } from '../shared/model.ts'
 import { blobInfo, changes, commit, fail, owner, sql, writable, type Context } from './store.ts'
-import { inspect, execute, inspectDetail } from './services.ts'
+import { inspect, execute, inspectDetail, figmaTree, figmaImage } from './services.ts'
 import { accountRoutes, type AuthContext } from './accounts.ts'
 import { connectedDrive, connectionStatus, integrationRoutes } from './integrations.ts'
 
@@ -225,6 +225,19 @@ export function api<E extends object>(auth: (req: Request, env: E) => Promise<Co
   )
   app.get('/api/resources/:provider', async (c) =>
     c.json(await listResources(c.var.session, c.req.param('provider'), c.req.query('cursor'))),
+  )
+  app.get('/api/services/:id/figma-tree', async (c) =>
+    c.json(
+      await figmaTree(
+        c.var.session,
+        c.req.param('id'),
+        c.req.query('file'),
+        c.req.query('refresh') === '1',
+      ),
+    ),
+  )
+  app.get('/api/services/:id/figma-image', async (c) =>
+    figmaImage(c.var.session, c.req.param('id'), c.req.query('file'), c.req.query('node')),
   )
   app.get('/api/services/:id/detail', async (c) =>
     c.json(

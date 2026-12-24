@@ -12,10 +12,11 @@ import {
   Plus,
   Stack,
 } from '@phosphor-icons/react'
-import { services, uid, type Entry } from '../shared/model'
+import { services, uid, validService, type Entry } from '../shared/model'
 import type { Resource, ResourcePage, Service } from '../shared/resources'
-import { api, message, save, session } from './data'
-import { Button, Search } from './ui'
+import { message, save, session } from './data'
+import { remoteRead } from './remote-cache'
+import { Button, Search, Input } from './ui'
 
 export const providerIcons = {
   github: GithubLogo,
@@ -37,6 +38,7 @@ export function ResourcePicker({
   base: string
   service?: Service
 }) {
+  const [figmaLink, setFigmaLink] = useState('')
   const [rows, set] = useState<Resource[]>([]),
     [filter, search] = useState(''),
     [next, page] = useState<string>(),
@@ -60,9 +62,10 @@ export function ResourcePicker({
     }
     const controller = new AbortController()
     loading(true)
-    api<ResourcePage>('resources/' + service + (more ? '?cursor=' + encodeURIComponent(more) : ''), {
-      signal: controller.signal,
-    })
+    remoteRead<ResourcePage>(
+      'resources/' + service + (more ? '?cursor=' + encodeURIComponent(more) : ''),
+      {},
+    )
       .then((data) => {
         if (order === generation.current) {
           set((old) => [
@@ -144,6 +147,44 @@ export function ResourcePicker({
         </div>
       ) : (
         <>
+          {service === 'figma' && (
+            <form
+              className="flex gap-2 items-center"
+              onSubmit={(e) => {
+                e.preventDefault()
+                const target = figmaLink.trim()
+                if (
+                  !validService('figma', target) ||
+                  !/^https:\/\/(www\.)?figma\.com\/(file|design|board|proto)\//.test(target)
+                ) {
+                  show('FigmaのファイルURLを確認してください。')
+                  return
+                }
+                const url = new URL(target)
+                let name = url.pathname.split('/')[3] || 'Figmaファイル'
+                try {
+                  name = decodeURIComponent(name)
+                } catch {}
+                name = name.slice(0, 255)
+                void add({
+                  name,
+                  target: url.origin + '/' + url.pathname.split('/').slice(1, 4).join('/'),
+                })
+              }}
+            >
+              <Input
+                aria-label="FigmaファイルURL"
+                placeholder="FigmaファイルURL"
+                type="url"
+                value={figmaLink}
+                onChange={(e) => setFigmaLink(e.target.value)}
+                required
+              />
+              <Button type="submit" disabled={!!saving} variant="secondary">
+                追加
+              </Button>
+            </form>
+          )}
           <Search label="連携先を絞り込む" value={filter} change={search} />
           {service === 'drive' && session.storage !== 'gas' && <DrivePicker add={add} />}
           {service === 'drive' && (

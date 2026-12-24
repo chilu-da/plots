@@ -1,6 +1,7 @@
 import { gasState } from './gas.ts'
 import { z } from 'zod'
 import { idSchema, safeURL, type Entry } from '../shared/model.ts'
+import type { FigmaNode, FigmaTree } from '../shared/resources.ts'
 import type { Remote } from '../shared/service.ts'
 import { serviceCredential } from './integrations.ts'
 import { get, owner, sql, fail, type Context } from './store.ts'
@@ -82,7 +83,7 @@ async function client(c: Context, item: Entry) {
       },
       body: body ? JSON.stringify(body) : undefined,
     }
-    let res = await fetch(base + path, options)
+    let res = await fetch(base + path, { ...options, signal: AbortSignal.timeout(15000) })
     if (p === 'github' && method === 'GET' && [301, 302, 307, 308].includes(res.status)) {
       const location = res.headers.get('Location')
       if (location) {
@@ -165,10 +166,6 @@ export async function inspect(c: Context, id: string): Promise<Remote[]> {
       ].map((path) => call(path)),
     )
     for (const pr of pulls) {
-      const [summary, reviews] = await Promise.all([
-        checks(call, pr.head.sha).catch(() => 'チェック取得不可'),
-        call('/pulls/' + pr.number + '/reviews').catch(() => []),
-      ])
       rows.push({
         type: 'PR',
         id: String(pr.number),
@@ -180,11 +177,6 @@ export async function inspect(c: Context, id: string): Promise<Remote[]> {
         base: pr.base.ref,
         state: pr.merged_at ? 'マージ済み' : pr.state === 'open' ? '未マージ' : 'クローズ',
         date: pr.merged_at || undefined,
-        checks: [summary, ...reviews.map((r: { state: string }) => r.state)].join('、レビュー'),
-        action:
-          !call.readOnly && pr.state === 'open' && !pr.draft && summary !== 'チェック取得不可'
-            ? 'merge'
-            : undefined,
       })
     }
     for (const i of issues)
@@ -228,40 +220,28 @@ export async function inspect(c: Context, id: string): Promise<Remote[]> {
     })
     if (c.keys.FIGMA_TEAM_IDS) {
       const files = await call('/files')
+      await cacheWrite(
+        c,
+        'figma-folder:' + item.id + ':' + item.version,
+        (files.files || []).map((f: { key: string }) => f.key),
+        5 * 60000,
+      )
       for (const f of (files.files || []).slice(0, 100))
         rows.push({
           type: 'デザイン',
           label: f.name,
+          id: f.key,
           url: 'https://www.figma.com/design/' + encodeURIComponent(f.key),
           date: f.last_modified,
         })
     }
   } else if (item.provider === 'figma') {
-    const key = item.target!
-    const cache = await sql(
-      c,
-      'SELECT data FROM remote_cache WHERE workspace=? AND target=? AND expires>?',
-      key,
-      Date.now(),
-    ).first<{ data: string }>()
-    if (cache) return JSON.parse(cache.data)
-    const file = await call('?depth=2')
-    rows.push({ type: 'デザイン', label: file.name, url: key, date: file.lastModified })
-    for (const page of file.document.children)
-      for (const frame of page.children || [])
-        if (frame.type === 'FRAME') {
-          const url = new URL(key)
-          url.searchParams.set('node-id', frame.id)
-          rows.push({ type: 'フレーム', label: frame.name, url: String(url) })
-          if (rows.length >= 100) break
-        }
-    await sql(
-      c,
-      'INSERT OR REPLACE INTO remote_cache VALUES (?,?,?,?)',
-      key,
-      Date.now() + 7 * 86400000,
-      JSON.stringify(rows),
-    ).run()
+    rows.push({
+      type: 'デザイン',
+      label: item.name,
+      id: new URL(item.target!).pathname.split('/')[2],
+      url: item.target,
+    })
   } else {
     const data = await call('/deployments')
     for (const d of (data.result.deployments ?? data.result).slice(0, 20)) {
@@ -366,6 +346,24 @@ export async function inspectDetail(c: Context, id: string, kind?: string, ref?:
     ]
     if (row.user?.login) facts.push(['作成者', row.user.login])
     if (row.base?.ref && row.head?.ref) facts.push(['ブランチ', row.head.ref + ' → ' + row.base.ref])
+    if (type === 'PR') {
+      const [summary, reviews] = await Promise.all([
+        checks(call, row.head.sha).catch(() => 'チェック取得不可'),
+        call('/pulls/' + key + '/reviews').catch(() => []),
+      ])
+      return {
+        title: row.title,
+        body: String(row.body || '').slice(0, 16000),
+        facts,
+        checks: [summary, ...reviews.map((r: { state: string }) => r.state)].join('、レビュー'),
+        action:
+          !call.readOnly && row.state === 'open' && !row.draft && summary !== 'チェック取得不可'
+            ? 'merge'
+            : undefined,
+        sha: row.head.sha,
+        base: row.base.ref,
+      }
+    }
     return { title: row.title, body: String(row.body || '').slice(0, 16000), facts }
   }
   if (type === 'コミット') {
@@ -393,4 +391,164 @@ export async function inspectDetail(c: Context, id: string, kind?: string, ref?:
       ['ブランチ保護', row.protected ? 'あり' : 'なし'],
     ],
   }
+}
+
+const fileKeyRule = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/)
+const nodeRule = z.string().regex(/^[a-zA-Z0-9:;_-]{1,200}$/)
+async function figmaFile(c: Context, id: string, file?: string) {
+  const item = await target(c, id)
+  if (item.provider !== 'figma') fail(400, 'Figmaの連携先を選んでください。')
+  let key: string
+  if (item.target!.startsWith('https://www.figma.com/files/project/')) {
+    key = fileKeyRule.parse(file)
+    // The file must actually belong to the linked folder. Never trust arbitrary keys from the browser.
+    const call = await client(c, item)
+    const cacheKey = 'figma-folder:' + item.id + ':' + item.version
+    let files = await cacheRead<string[]>(c, cacheKey)
+    if (!files) {
+      const data = await call('/files')
+      files = (data.files || [])
+        .map((f: { key: string }) => f.key)
+        .filter((key: string) => fileKeyRule.safeParse(key).success)
+      await cacheWrite(c, cacheKey, files, 5 * 60000)
+    }
+    if (!files?.includes(key)) fail(404, 'このプロジェクトのファイルではありません。')
+  } else {
+    key = fileKeyRule.parse(new URL(item.target!).pathname.split('/')[2])
+    if (file && file !== key) fail(404, 'この連携先のファイルではありません。')
+  }
+  // Check connection before returning even cached private information.
+  const credential = await serviceCredential(c, 'figma')
+  const token = credential?.token || c.keys.FIGMA_TOKEN
+  if (!token) fail(503, 'Figmaは未接続です。')
+  return {
+    key,
+    cacheKey: 'figma:' + item.id + ':' + item.version + ':' + key,
+    headers: (credential
+      ? { Authorization: 'Bearer ' + token }
+      : { 'X-Figma-Token': token }) as HeadersInit,
+  }
+}
+async function cacheRead<T>(c: Context, key: string): Promise<T | undefined> {
+  const row = await sql(
+    c,
+    'SELECT data FROM remote_cache WHERE workspace=? AND target=? AND expires>?',
+    key,
+    Date.now(),
+  ).first<{ data: string }>()
+  return row ? (JSON.parse(row.data) as T) : undefined
+}
+async function cacheWrite(c: Context, key: string, data: unknown, ttl: number) {
+  const encoded = JSON.stringify(data)
+  if (encoded.length <= 500000)
+    await sql(
+      c,
+      'INSERT OR REPLACE INTO remote_cache VALUES (?,?,?,?)',
+      key,
+      Date.now() + ttl,
+      encoded,
+    ).run()
+}
+async function figmaRequest(path: string, headers: HeadersInit) {
+  const res = await fetch('https://api.figma.com/v1/' + path, {
+    headers,
+    redirect: 'error',
+    signal: AbortSignal.timeout(15000),
+  })
+  if (res.status === 429) fail(429, 'FigmaのAPI利用上限に達しました。')
+  if (!res.ok) fail(502, 'Figmaの読み取り権限を確認してください。')
+  return res.json()
+}
+export async function figmaTree(
+  c: Context,
+  id: string,
+  file?: string,
+  refresh = false,
+): Promise<FigmaTree> {
+  const f = await figmaFile(c, id, file)
+  const cacheKey = f.cacheKey + ':tree'
+  if (refresh)
+    await sql(
+      c,
+      'DELETE FROM remote_cache WHERE workspace=? AND target LIKE ?',
+      f.cacheKey + ':image:%',
+    ).run()
+  const cached = await cacheRead<FigmaTree>(c, cacheKey)
+  if (cached && !refresh) return cached
+  const data = await figmaRequest('files/' + f.key + '?depth=5', f.headers)
+  let remaining = 2500,
+    truncated = false
+  function compact(n: any, depth: number): FigmaNode | undefined {
+    if (--remaining < 0) {
+      truncated = true
+      return
+    }
+    if (!nodeRule.safeParse(n.id).success) return
+    if (
+      depth >= 5 &&
+      ['FRAME', 'GROUP', 'COMPONENT', 'COMPONENT_SET', 'INSTANCE', 'SECTION'].includes(n.type)
+    )
+      truncated = true
+    return {
+      id: n.id,
+      name: String(n.name || '').slice(0, 255),
+      type: String(n.type || '').slice(0, 60),
+      children: (Array.isArray(n.children) ? n.children : [])
+        .map((child: any) => compact(child, depth + 1))
+        .filter(Boolean),
+    }
+  }
+  const tree = {
+    name: String(data.name || '').slice(0, 255),
+    pages: (data.document?.children || []).map((n: any) => compact(n, 1)).filter(Boolean),
+    truncated,
+  }
+  await cacheWrite(c, cacheKey, tree, 7 * 86400000)
+  return tree
+}
+function imageHost(value: string) {
+  try {
+    const u = new URL(value)
+    // Figma's image export storage, not a general-purpose URL proxy.
+    return (
+      u.protocol === 'https:' &&
+      !u.username &&
+      !u.password &&
+      !u.port &&
+      (u.hostname === 's3-alpha-sig.figma.com' ||
+        u.hostname === 'figma-alpha-api.s3.amazonaws.com' ||
+        /^figma-alpha-api\.s3[.-][a-z0-9-]+\.amazonaws\.com$/.test(u.hostname))
+    )
+  } catch {
+    return false
+  }
+}
+export async function figmaImage(c: Context, id: string, file?: string, node?: string) {
+  const f = await figmaFile(c, id, file)
+  const n = nodeRule.parse(node)
+  const cacheKey = f.cacheKey + ':image:' + n
+  let url = await cacheRead<string>(c, cacheKey)
+  if (!url || !imageHost(url)) {
+    const data = await figmaRequest(
+      'images/' + f.key + '?' + new URLSearchParams({ ids: n, format: 'png', scale: '1' }),
+      f.headers,
+    )
+    url = data.images?.[n]
+    if (!url || !imageHost(url)) fail(404, 'このレイヤーのプレビューを取得できません。')
+    await cacheWrite(c, cacheKey, url, 86400000)
+  }
+  const image = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(15000) })
+  if (
+    !image.ok ||
+    !image.headers.get('Content-Type')?.toLowerCase().startsWith('image/png') ||
+    !image.body
+  )
+    fail(502, 'プレビューを読み込めませんでした。')
+  return new Response(image.body, {
+    headers: {
+      'Content-Type': 'image/png',
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  })
 }

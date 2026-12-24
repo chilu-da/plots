@@ -24,8 +24,10 @@ export const link = (i: Item) => {
   if (i.kind === 'project') return '#/p/' + i.id
   const base = i.project ? '#/p/' + i.project + '/' : '#/'
   if (i.kind === 'folder') return base + 'files/' + i.id
+  if (i.kind === 'note')
+    return base + 'notes/' + (i.noteFormat ? i.id : (i.board || 'legacy') + '?select=' + i.id)
   if (i.kind === 'file') return base + 'files/' + (i.parent || '') + '?select=' + i.id
-  return base + { task: 'tasks', note: 'notes', connection: 'connections' }[i.kind] + '?select=' + i.id
+  return base + { task: 'tasks', connection: 'connections' }[i.kind] + '?select=' + i.id
 }
 export const date = (n: number) =>
   new Date(n).toLocaleString('ja-JP', {
@@ -38,7 +40,7 @@ export const date = (n: number) =>
 export const size = (n: number) =>
   n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB'
 export const matches = (i: Item, q: string) =>
-  [i.name, i.body, i.assignee, i.target, ...(i.tags || [])]
+  [i.name, i.body, i.noteContent, i.assignee, i.target, ...(i.tags || [])]
     .join(' ')
     .normalize('NFKC')
     .toLowerCase()
@@ -385,7 +387,7 @@ export function Remove({
         after?.()
       }}
     >
-      {items.some((i) => ['project', 'folder'].includes(i.kind)) && (
+      {items.some((i) => ['project', 'folder'].includes(i.kind) || i.noteFormat === 'board') && (
         <p>中の項目も一覧から消えます。ゴミ箱から復元できます。</p>
       )}
     </Form>

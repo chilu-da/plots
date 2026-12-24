@@ -256,7 +256,7 @@ export function Results({ rows, d }: { rows: Entry[]; d: Data }) {
             )}
           </div>
           <time>{date(i.modified)}</time>
-          {(i.deleted || i.kind !== 'note') && <Actions i={i} d={d} />}
+          {(i.deleted || i.kind !== 'note' || i.noteFormat) && <Actions i={i} d={d} />}
         </div>
       ))}
     </>

@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client'
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from 'react'
 import {
   SidebarSimple,
   Tray,
@@ -14,6 +14,7 @@ import {
   CloudWarning,
   IconContext,
   CaretRight,
+  CaretLeft,
   SquaresFour,
   Plugs,
 } from '@phosphor-icons/react'
@@ -26,6 +27,8 @@ import { Dialog, DialogContent, DialogTitle } from './components/ui/dialog'
 import { Collection, Overview, Projects, Tasks, sections } from './lists'
 import { Files } from './files'
 import { Canvas } from './canvas'
+import { Notes } from './notes'
+const NoteEditor = lazy(() => import('./note-editor').then((m) => ({ default: m.NoteEditor })))
 import { Connections } from './services'
 import { integrationNames } from './integrations'
 import { HeaderSearch } from './search'
@@ -159,7 +162,29 @@ function Page({ d, hash }: { d: Data; hash: string }) {
         )
       ) : p ? (
         section === 'notes' ? (
-          <Canvas d={d} p={p} selected={selected} />
+          sub === 'legacy' || (!sub && selected && !d.map.get(selected)?.noteFormat) ? (
+            <Canvas d={d} p={p} selected={selected} />
+          ) : sub || selected ? (
+            (() => {
+              const note = available(d).find(
+                (i) =>
+                  i.id === (sub || selected) && i.kind === 'note' && i.project === p.id && i.noteFormat,
+              )
+              return note ? (
+                note.noteFormat === 'board' ? (
+                  <Canvas d={d} p={p} selected={selected} boardId={note.id} />
+                ) : (
+                  <Suspense fallback={<Empty>読み込み中</Empty>}>
+                    <NoteEditor i={note} d={d} />
+                  </Suspense>
+                )
+              ) : (
+                <Empty>メモが見つかりません</Empty>
+              )
+            })()
+          ) : (
+            <Notes d={d} p={p} />
+          )
         ) : section === 'connections' ? (
           <Connections d={d} p={p} />
         ) : (
@@ -176,6 +201,8 @@ function frameKey(hash: string) {
   const [path, query] = hash.split('?')
   const params = new URLSearchParams(query)
   params.delete('preview')
+  // Keep the connections frame mounted while switching lists and details.
+  if (/^\/p\/[^/]+\/connections$/.test(path)) return path
   return path + (params.size ? '?' + params.toString() : '')
 }
 const narrow = matchMedia('(max-width: 820px)')
@@ -233,30 +260,52 @@ function App() {
   }, [hash, !!d])
   if (!d) return <Empty>読み込み中</Empty>
   const path = hash.split('?')[0]
-  const [, here, id, child] = path.split('/')
+  const [, here, id, child, sub] = path.split('/')
   const project =
     here === 'p' ? available(d).find((i) => i.kind === 'project' && i.id === id) : undefined
+  const selectedNote = new URLSearchParams(hash.split('?')[1]).get('select')
+  const noteFrame = !!project && child === 'notes' && !!(sub || selectedNote)
+  const note = noteFrame
+    ? available(d).find((i) => i.kind === 'note' && i.project === id && i.id === (sub || selectedNote))
+    : undefined
   const settings = here === 'settings'
   const providerTitle = ['connections', 'storage'].includes(id)
     ? integrationNames[child as keyof typeof integrationNames]
     : undefined
   const frameTitle =
-    project?.name ??
+    (noteFrame
+      ? note?.noteFormat
+        ? note.name
+        : sub === 'legacy' || selectedNote
+          ? '既存ボード'
+          : 'メモ'
+      : project?.name) ??
     (settings ? providerTitle || settingsSections[id as keyof typeof settingsSections] || '設定' : '')
-  const frame = project ? 'project' : settings ? 'settings' : 'workspace'
+  const frame = noteFrame ? 'note' : project ? 'project' : settings ? 'settings' : 'workspace'
   const tabKey = project ? child || 'overview' : settings ? id || 'overview' : here || 'projects'
   const failure = syncState.error || d.pending.find((i) => i.error)?.error
   return (
     <>
       <header className="app-header" data-frame={frame} data-area={tabKey}>
         <div className="brand">
-          <Icon
-            label={side ? 'サイドバーを閉じる' : 'サイドバーを開く'}
-            aria-expanded={side}
-            onClick={() => toggle(!side)}
-          >
-            <SidebarSimple size={22} />
-          </Icon>
+          {noteFrame ? (
+            <Icon
+              label="メモ一覧に戻る"
+              onClick={() => {
+                location.hash = '#/p/' + id + '/notes'
+              }}
+            >
+              <CaretLeft size={22} />
+            </Icon>
+          ) : (
+            <Icon
+              label={side ? 'サイドバーを閉じる' : 'サイドバーを開く'}
+              aria-expanded={side}
+              onClick={() => toggle(!side)}
+            >
+              <SidebarSimple size={22} />
+            </Icon>
+          )}
           {frameTitle ? (
             <h1 className="frame-title" title={frameTitle}>
               {frameTitle}
@@ -270,9 +319,9 @@ function App() {
             )
           )}
         </div>
-        {!settings && <FrameNav d={d} project={project?.id} path={path} />}
+        {!settings && !noteFrame && <FrameNav d={d} project={project?.id} path={path} />}
         <div className="tools gap-0 justify-end">
-          <HeaderSearch d={d} key={hash} />
+          {!noteFrame && <HeaderSearch d={d} key={hash} />}
           <AccountMenu route={hash} />
           {!!d.pending.length && !failure && (
             <a
@@ -286,8 +335,8 @@ function App() {
           )}
         </div>
       </header>
-      <div className={'shell ' + (side && !mobile ? 'expanded' : '')}>
-        {!mobile && (
+      <div className={'shell ' + (side && !mobile && !noteFrame ? 'expanded' : '')}>
+        {!mobile && !noteFrame && (
           <aside className="workspace-sidebar" inert={!side}>
             {!!frameTitle && side && (
               <a className="sidebar-brand" href={home}>
@@ -297,7 +346,7 @@ function App() {
             <Side d={d} hash={hash} project={!!project} />
           </aside>
         )}
-        {mobile && (
+        {mobile && !noteFrame && (
           <Dialog open={side} onOpenChange={toggle}>
             <DialogContent className="drawer" aria-describedby={undefined}>
               <DialogTitle>

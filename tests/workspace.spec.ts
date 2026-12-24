@@ -94,6 +94,12 @@ test('フォルダ、複数選択、移動、分割転送、ダウンロード�
 test('キャンバスの保存、ドラッグ、サイズ変更、取り消しとやり直し', async ({ page: p }) => {
   await create(p, 'メモテスト')
   await tab(p, 'メモ').click()
+  await button(p, '新規作成').click()
+  await p.getByLabel('名前', { exact: true }).fill('ボード')
+  await p.getByRole('radio', { name: 'ボード' }).check()
+  await button(p, '作成').click()
+  await expect(p.locator('header h1')).toHaveText('ボード')
+  await expect(p.getByRole('navigation', { name: 'プロジェクト内' })).toHaveCount(0)
   await button(p, '追加').click()
   await p.getByLabel('タイトル').fill('候補')
   await p.getByLabel('内容').fill('打ち合わせ')
