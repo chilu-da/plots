@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { database } from '../server/disk.ts'
 import { api } from '../server/api.ts'
-import { gasApi, checksum } from '../server/gas.ts'
+import { gasApi, checksum, markGasEntry } from '../server/gas.ts'
 import { commit, get, type Context } from '../server/store.ts'
 import { uid } from '../shared/model.ts'
 test('private GAS: handshake, active owner only, upload, idempotent ack, guarded import, pause and scheduled success', async (t) => {
@@ -71,6 +71,27 @@ test('private GAS: handshake, active owner only, upload, idempotent ack, guarded
     base: 0,
     data: { id: entity, name: '一.txt', kind: 'file', hash, bytes: 3 },
   })
+  const editor: Context = { ...s, primaryOwner: false, role: 'editor', actor: 'workspace-editor' }
+  await assert.rejects(
+    commit(editor, {
+      op: uid(),
+      base: 0,
+      data: { id: uid(), kind: 'file', name: '別ファイル', hash, bytes: 3 },
+    }),
+    { status: 403 },
+  )
+  await assert.rejects(
+    commit(editor, {
+      op: uid(),
+      base: 1,
+      data: { id: entity, kind: 'file', name: '別の名前', hash, bytes: 3 },
+    }),
+    { status: 403 },
+  )
+  // A content hash alone is not consent to expose a file to Drive.
+  assert.deepEqual((await (await script('pull')).json()).items, [])
+  assert.equal((await script('bytes', { entity, hash })).status, 409)
+  await markGasEntry(s, entity, hash)
   assert.equal((await (await script('pull')).json()).items[0].name, '一.txt')
   assert.equal((await (await script('bytes', { entity, hash })).json()).payload, 'YWJj')
   for (let i = 0; i < 2; i++) assert.equal((await script('ack', { entity, hash, driveId })).status, 200)
@@ -99,11 +120,30 @@ test('private GAS: handshake, active owner only, upload, idempotent ack, guarded
     )
   assert.equal((await get(s, entity))?.version, 2)
   assert.equal(await (await ui('blobs/' + next)).text(), 'abcd')
+  // A prior hash can become current again in Drive. The live head must change.
+  assert.equal(
+    (await script('inbound', { entity, hash: next, newHash: hash, driveId, payload: 'YWJj' })).status,
+    200,
+  )
+  assert.equal((await (await script('mapped')).json()).items[0].hash, hash)
+  assert.equal((await (await script('pull')).json()).items.length, 0)
+  assert.equal(
+    (await script('inbound', { entity, hash, newHash: next, driveId, payload: 'YWJjZA==' })).status,
+    200,
+  )
+  // Restoring an older version in Plot exports a *new* immutable copy, not a historical receipt.
+  await commit(s, {
+    op: uid(),
+    base: 4,
+    data: { id: entity, kind: 'file', name: '一.txt', hash, bytes: 3 },
+  })
+  assert.equal((await (await script('pull')).json()).items[0].hash, hash)
+  assert.equal((await script('ack', { entity, hash, driveId: 'restoredFile00001' })).status, 200)
   const diverged = await checksum(encoder.encode('new'))
   await ui('blobs/' + diverged + '?size=3&pos=0', 'PUT', 'new')
   await commit(s, {
     op: uid(),
-    base: 2,
+    base: 5,
     data: { id: entity, name: '一.txt', kind: 'file', hash: diverged, bytes: 3 },
   })
   assert.equal(

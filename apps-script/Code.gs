@@ -47,6 +47,10 @@ function ownFolder_(){
   }
   const m=Drive.Files.get(id,{fields:META_FIELDS});
   if(!scoped_(m,null,tag)||m.mimeType!=='application/vnd.google-apps.folder')throw new Error('専用フォルダを確認できません。');
+  const parent=Array.isArray(m.parents)&&m.parents.length===1?m.parents[0]:'';
+  const registered=p.getProperty('PLOT_ROOT_PARENT');
+  if(!parent || (registered && registered!==parent))throw new Error('専用フォルダの場所が変わりました。');
+  p.setProperty('PLOT_ROOT_PARENT',parent);
   p.setProperty('PLOT_ROOT_ID',id);p.deleteProperty('PLOT_NEW_ROOT');
   return {folder:id,tag};
 }
@@ -55,6 +59,10 @@ function metaOrMissing_(id){
   if(r.getResponseCode()===404)return null;
   if(r.getResponseCode()!==200)throw new Error('Google Drive HTTP '+r.getResponseCode());
   return JSON.parse(r.getContentText());
+}
+function checkRoot_(m){
+  const f=Drive.Files.get(m.folder,{fields:META_FIELDS});
+  if(!scoped_(f,null,m.tag)||f.mimeType!=='application/vnd.google-apps.folder'||!Array.isArray(f.parents)||f.parents.length!==1||f.parents[0]!==PROP().getProperty('PLOT_ROOT_PARENT'))throw new Error('専用フォルダの共有設定・場所を確認してください。');
 }
 function exportOne_(m,j){
   const p=PROP(),prop='PLOT_PENDING_'+j.entity+'_'+j.hash;
@@ -65,6 +73,7 @@ function exportOne_(m,j){
     const b=Utilities.base64Decode(api_('bytes',{folder:m.folder,entity:j.entity,hash:j.hash}).payload);
     if(b.length!==j.bytes || b.length>PLOT_LIMIT||hashBytes_(b)!==j.hash)throw new Error('ファイルが一致しません。');
     const blob=Utilities.newBlob(b,'application/octet-stream',j.name);
+    checkRoot_(m);
     Drive.Files.create({id,name:j.name,parents:[m.folder],appProperties:{plotBridge:m.tag,plotEntity:j.entity,plotVersion:j.hash}},blob,{fields:'id'});
     f=Drive.Files.get(id,{fields:META_FIELDS});
   }
@@ -77,6 +86,7 @@ function importOne_(m,j){
   // Missing, moved, native Google documents and trash are never propagated as deletions.
   if(!f.sha256Checksum||f.sha256Checksum===j.hash)return;
   if(Number(f.size)>PLOT_LIMIT)throw new Error('Drive のファイルが512 KiBを超えています。');
+  checkRoot_(m);
   const r=UrlFetchApp.fetch(DRIVE_API+encodeURIComponent(j.driveId)+'?alt=media',{headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()},followRedirects:false,muteHttpExceptions:true});
   if(r.getResponseCode()!==200)throw new Error('Google Drive HTTP '+r.getResponseCode());
   const bytes=r.getBlob().getBytes();

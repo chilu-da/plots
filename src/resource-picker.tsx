@@ -149,7 +149,7 @@ export function ResourcePicker({
           {service === 'drive' && (
             <p className="resource-hint">
               {session.storage === 'gas'
-                ? 'Plot専用フォルダへ同期したファイルを表示します。'
+                ? 'Plot専用フォルダへ同期した記録です。'
                 : 'Plotで作成したファイルと、Plotに許可したファイルを表示します。'}
             </p>
           )}

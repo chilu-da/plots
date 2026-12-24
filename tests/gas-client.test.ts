@@ -71,6 +71,7 @@ test('GASクライアント: 送信先を分離し、再試行しても複製せ
           files.set(m.id, {
             ...m,
             ownedByMe: true,
+            parents: m.parents || ['privateRootId'],
             ...(b ? { sha256Checksum: originalHash, size: original.length, bytes: original } : {}),
           })
           return m

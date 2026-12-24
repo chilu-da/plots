@@ -25,6 +25,37 @@ export async function gasState(s: Context) {
     s.keys.PLOT_GAS_KEY_HASH!,
   ).first<State>()
 }
+// A shared-workspace editor can reference an existing content hash. Do not infer consent
+// to export a particular file from a matching hash alone: mark the owner's actual edit.
+export async function markGasEntry(s: Context, entity: string, hash: string) {
+  if (!enabled(s)) return
+  const state = await gasState(s)
+  if (!state || state.paused) return
+  await sql(
+    s,
+    `INSERT OR IGNORE INTO gas_entries(workspace,entity) SELECT ?,? WHERE EXISTS(
+ SELECT 1 FROM blobs WHERE workspace=? AND hash=? AND location=?)`,
+    entity,
+    s.workspace,
+    hash,
+    'gas:' + hash,
+  ).run()
+}
+const visibleSQL = `NOT EXISTS (
+ WITH RECURSIVE ancestors(id, depth) AS (
+ SELECT COALESCE(i.parent,i.project),0 UNION ALL
+ SELECT COALESCE(p.parent,p.project),a.depth+1 FROM ancestors a JOIN items p ON p.entity=a.id AND p.workspace=i.workspace WHERE a.depth<18
+ )
+ SELECT 1 FROM ancestors a JOIN items p ON p.entity=a.id AND p.workspace=i.workspace WHERE json_extract(p.data,'$.deleted')=1)`
+async function eligible(s: Context, id: string) {
+  return !!(await sql(
+    s,
+    `SELECT 1 FROM gas_entries g JOIN items i ON i.workspace=g.workspace AND i.entity=g.entity
+ WHERE g.workspace=? AND g.entity=? AND COALESCE(json_extract(i.data,'$.deleted'),0)=0 AND ` +
+      visibleSQL,
+    id,
+  ).first())
+}
 const encode = (v: Uint8Array) => {
   let out = ''
   for (let i = 0; i < v.length; i += 8192) out += String.fromCharCode(...v.subarray(i, i + 8192))
@@ -150,9 +181,9 @@ gasApi.post('/:operation', async (c) => {
     const after = b.after ? idSchema.parse(b.after) : ''
     const rows = await sql(
       s,
-      `SELECT i.entity,i.data FROM items i JOIN gas_cache g ON g.workspace=i.workspace AND g.hash=json_extract(i.data,'$.hash')
+      `SELECT i.entity,i.data FROM items i JOIN gas_entries e ON e.workspace=i.workspace AND e.entity=i.entity JOIN gas_cache g ON g.workspace=i.workspace AND g.hash=json_extract(i.data,'$.hash')
     WHERE i.workspace=? AND i.entity>? AND i.kind='file' AND COALESCE(json_extract(i.data,'$.deleted'),0)=0
-    AND NOT EXISTS(SELECT 1 FROM gas_links l WHERE l.workspace=i.workspace AND l.entity=i.entity AND l.hash=g.hash)
+    AND ${visibleSQL} AND NOT EXISTS(SELECT 1 FROM gas_heads l WHERE l.workspace=i.workspace AND l.entity=i.entity AND l.hash=g.hash)
     ORDER BY i.entity LIMIT 8`,
       after,
     ).all<{ entity: string; data: string }>()
@@ -167,7 +198,13 @@ gasApi.post('/:operation', async (c) => {
     const entity = idSchema.parse(b.entity),
       hash = hashSchema.parse(b.hash),
       entry = await get(s, entity)
-    if (!entry || entry.deleted || entry.kind !== 'file' || entry.hash !== hash)
+    if (
+      !entry ||
+      entry.deleted ||
+      entry.kind !== 'file' ||
+      entry.hash !== hash ||
+      !(await eligible(s, entity))
+    )
       fail(409, 'ファイルが変更されました。')
     const row = await sql(s, 'SELECT payload FROM gas_cache WHERE workspace=? AND hash=?', hash).first<{
       payload: string
@@ -177,6 +214,23 @@ gasApi.post('/:operation', async (c) => {
     const link = job.parse(b)
     await sql(
       s,
+      `INSERT OR IGNORE INTO gas_heads(workspace,drive_id,entity,hash)
+      SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM gas_heads WHERE workspace=? AND entity=? AND hash=?)`,
+      link.driveId,
+      entity,
+      hash,
+      s.workspace,
+      entity,
+      hash,
+    ).run()
+    const found = await sql(
+      s,
+      'SELECT entity,hash FROM gas_heads WHERE workspace=? AND drive_id=?',
+      link.driveId,
+    ).first<{ entity: string; hash: string }>()
+    if (found?.entity !== entity || found?.hash !== hash) fail(409, '別のファイルが登録されています。')
+    await sql(
+      s,
       'INSERT OR IGNORE INTO gas_links(workspace,entity,hash,drive_id,name,stamp) VALUES(?,?,?,?,?,?)',
       entity,
       hash,
@@ -184,13 +238,6 @@ gasApi.post('/:operation', async (c) => {
       entry.name,
       Date.now(),
     ).run()
-    const found = await sql(
-      s,
-      'SELECT drive_id FROM gas_links WHERE workspace=? AND entity=? AND hash=?',
-      entity,
-      hash,
-    ).first<{ drive_id: string }>()
-    if (found?.drive_id !== link.driveId) fail(409, '別のファイルが登録されています。')
     return c.json({ ok: true })
   }
   if (op === 'inbound') {
@@ -198,10 +245,11 @@ gasApi.post('/:operation', async (c) => {
       newHash = hashSchema.parse(b.newHash)
     const latest = await sql(
       s,
-      'SELECT entity,hash FROM gas_links WHERE workspace=? AND drive_id=? ORDER BY stamp DESC,rowid DESC LIMIT 1',
+      'SELECT entity,hash FROM gas_heads WHERE workspace=? AND drive_id=?',
       id,
     ).first<{ entity: string; hash: string }>()
-    if (!latest || latest.entity !== entity) fail(404, '同期対象ではありません。')
+    if (!latest || latest.entity !== entity || !(await eligible(s, entity)))
+      fail(404, '同期対象ではありません。')
     if (latest.hash === newHash) return c.json({ ok: true })
     if (latest.hash !== base) fail(409, '同期元の版が一致しません。')
     const e = await get(s, entity)
@@ -237,16 +285,19 @@ gasApi.post('/:operation', async (c) => {
       e.name,
       Date.now(),
     ).run()
+    const changed = await s.db
+      .prepare('UPDATE gas_heads SET hash=? WHERE workspace=? AND drive_id=? AND entity=? AND hash=?')
+      .bind(newHash, s.workspace, id, entity, base)
+      .run()
+    if (!changed.meta.changes) fail(409, '別の同期が反映されています。')
     return c.json({ ok: true })
   }
   if (op === 'mapped') {
     const after = b.after ? driveId.parse(b.after) : ''
     const rows = await sql(
       s,
-      `SELECT l.drive_id AS driveId,l.entity,l.hash FROM gas_links l
-    WHERE l.workspace=? AND l.drive_id>? AND l.rowid=(SELECT x.rowid FROM gas_links x
-    WHERE x.workspace=l.workspace AND x.drive_id=l.drive_id ORDER BY x.stamp DESC,x.rowid DESC LIMIT 1)
-    ORDER BY l.drive_id LIMIT 8`,
+      `SELECT l.drive_id AS driveId,l.entity,l.hash FROM gas_heads l JOIN items i ON i.workspace=l.workspace AND i.entity=l.entity
+      WHERE l.workspace=? AND l.drive_id>? AND COALESCE(json_extract(i.data,'$.deleted'),0)=0 AND ${visibleSQL} ORDER BY l.drive_id LIMIT 8`,
       after,
     ).all()
     return c.json({ items: rows.results })

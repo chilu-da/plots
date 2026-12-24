@@ -10,6 +10,14 @@ CREATE TABLE IF NOT EXISTS gas_cache (
 CREATE TABLE IF NOT EXISTS gas_links (
  workspace TEXT NOT NULL, entity TEXT NOT NULL, hash TEXT NOT NULL,
  drive_id TEXT NOT NULL, name TEXT NOT NULL, stamp INTEGER NOT NULL,
- PRIMARY KEY(workspace,entity,hash), UNIQUE(workspace,drive_id,hash)
+ PRIMARY KEY(workspace,entity,hash,drive_id)
 );
 CREATE INDEX IF NOT EXISTS gas_drive ON gas_links(workspace,drive_id,stamp DESC);
+
+CREATE TABLE IF NOT EXISTS gas_entries (
+ workspace TEXT NOT NULL, entity TEXT NOT NULL, PRIMARY KEY(workspace,entity)
+);
+CREATE TABLE IF NOT EXISTS gas_heads (
+ workspace TEXT NOT NULL, drive_id TEXT NOT NULL, entity TEXT NOT NULL, hash TEXT NOT NULL,
+ PRIMARY KEY(workspace,drive_id)
+);

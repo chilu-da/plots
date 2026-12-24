@@ -1,4 +1,4 @@
-import { enabled as gasEnabled, gasState, gasStorage } from './gas.ts'
+import { enabled as gasEnabled, gasState, gasStorage, markGasEntry } from './gas.ts'
 import { listResources, selectedDriveFile } from './resources.ts'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
@@ -90,9 +90,13 @@ export function api<E extends object>(auth: (req: Request, env: E) => Promise<Co
       ),
     ),
   )
-  app.post('/api/changes', async (c) =>
-    c.json(await commit(c.var.session, editSchema.parse(await c.req.json()))),
-  )
+  app.post('/api/changes', async (c) => {
+    const s = c.var.session
+    const change = await commit(s, editSchema.parse(await c.req.json()))
+    if (change.item.kind === 'file' && !change.item.deleted)
+      await markGasEntry(s, change.item.id, change.item.hash!)
+    return c.json(change)
+  })
   app.get('/api/files/:id/versions', async (c) => {
     const id = idSchema.parse(c.req.param('id'))
     const before = z.coerce

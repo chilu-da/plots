@@ -102,6 +102,15 @@ export async function commit(c: Context, { op, base, data }: Edit) {
   const old = await get(c, data.id)
   if ((old?.version ?? 0) !== base || (old && old.kind !== data.kind)) fail(409, '別の変更があります。')
   if (data.kind === 'connection') owner(c)
+  if (data.kind === 'file' && !c.primaryOwner && !c.local) {
+    // Files may be shared workspace metadata, but a member cannot supply or alter
+    // the owner's private bridge file, even if its content hash is already known.
+    const nextInfo = await blobInfo(c, data.hash!)
+    const oldInfo = old?.hash && old.hash !== data.hash ? await blobInfo(c, old.hash) : null
+    if (nextInfo?.location.startsWith('gas:') || oldInfo?.location.startsWith('gas:'))
+      fail(403, 'このファイルは所有者のみ変更できます。')
+  }
+
   if (!data.deleted) {
     if (data.project) {
       const project = await get(c, data.project)
