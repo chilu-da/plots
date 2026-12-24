@@ -1,3 +1,5 @@
+import { gasState } from './gas.ts'
+import { sql } from './store.ts'
 import { z } from 'zod'
 import { services, validService } from '../shared/model.ts'
 import type { Resource, ResourcePage, Service } from '../shared/resources.ts'
@@ -28,6 +30,24 @@ export async function listResources(c: Context, name: string, cursor?: string): 
     fail(400, 'ページを開き直してください。')
   const source = p === 'pages' || p === 'worker' ? 'cloudflare' : p
   const cred = await serviceCredential(c, source)
+  if (p === 'drive' && !cred?.token) {
+    const state = await gasState(c)
+    if (state && !state.paused) {
+      const ids = await sql(
+        c,
+        `SELECT drive_id AS target,MAX(stamp) AS seen,name FROM gas_links WHERE workspace=? AND drive_id>? GROUP BY drive_id ORDER BY drive_id LIMIT 51`,
+        cursor || '',
+      ).all<{ target: string; name: string }>()
+      const allowed = c.keys.ALLOWED_TARGETS?.split(',').map((x) => x.trim())
+      return {
+        items: ids.results
+          .slice(0, 50)
+          .filter((x) => !allowed || allowed.includes('drive:' + x.target))
+          .map((x) => ({ target: x.target, name: x.name, detail: 'ファイル' })),
+        next: ids.results.length > 50 ? ids.results[49].target : undefined,
+      }
+    }
+  }
   if (!cred?.token) fail(409, services[p] + ' を設定で接続してください。')
   const headers = {
     'User-Agent': 'Plot',

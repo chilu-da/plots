@@ -1,3 +1,4 @@
+import { enabled as gasEnabled, gasState } from './gas.ts'
 import { CompactEncrypt, compactDecrypt, base64url, importPKCS8, SignJWT } from 'jose'
 import type { Hono } from 'hono'
 import { z } from 'zod'
@@ -71,9 +72,21 @@ export async function connectionStatus(s: Context) {
     s,
     'SELECT provider FROM credentials WHERE workspace=? AND connected=1',
   ).all<{ provider: Provider }>()
+  const gas = await gasState(s)
+  const useGas =
+    gasEnabled(s) && !(configured(s, 'drive') && results.some((r) => r.provider === 'drive'))
   return providers.map((provider) => ({
     provider,
-    ready: configured(s, provider),
+    ready: provider === 'drive' && useGas ? !!gas && !gas.paused : configured(s, provider),
+    ...(provider === 'drive' && useGas
+      ? {
+          mode: 'gas',
+          gasChecked: gas?.checked || 0,
+          gasSuccess: gas?.success || 0,
+          paused: !!gas?.paused,
+          oauthReady: configured(s, 'drive'),
+        }
+      : {}),
     ...(provider === 'figma' &&
     configured(s, provider) &&
     !s.keys.FIGMA_TEAM_IDS &&
@@ -86,7 +99,10 @@ export async function connectionStatus(s: Context) {
       : s.personal && provider === 'github' && !publicGithub(s)
         ? 'personal'
         : undefined,
-    connected: results.some((x) => x.provider === provider),
+    connected:
+      provider === 'drive' && useGas
+        ? !!gas && !gas.paused
+        : results.some((x) => x.provider === provider),
   }))
 }
 async function readSecret(s: Context, p: Provider, includeDisconnected = false) {

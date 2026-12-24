@@ -179,9 +179,12 @@ export function Settings({ d, section }: { d: Data; section?: string }) {
     navigator.storage?.estimate().then((x) => estimate(x.usage))
   }, [])
   const role = { owner: '所有者', viewer: '閲覧者', editor: '編集者' }[session.role]
-  const storage = { local: 'この Mac', drive: 'Google Drive', none: 'Google Drive 未接続' }[
-    session.storage
-  ]
+  const storage = {
+    local: 'この Mac',
+    gas: 'Google Drive（Apps Script）',
+    drive: 'Google Drive',
+    none: 'Google Drive 未接続',
+  }[session.storage]
   const values: Record<string, string> = {
     appearance: themes[theme],
     storage,

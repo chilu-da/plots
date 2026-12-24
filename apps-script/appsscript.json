@@ -1,0 +1,17 @@
+{
+  "timeZone": "Asia/Tokyo",
+  "exceptionLogging": "NONE",
+  "runtimeVersion": "V8",
+  "dependencies": {
+    "enabledAdvancedServices": [{ "userSymbol": "Drive", "serviceId": "drive", "version": "v3" }]
+  },
+  "oauthScopes": [
+    "https://www.googleapis.com/auth/drive.file",
+    "https://www.googleapis.com/auth/script.external_request",
+    "https://www.googleapis.com/auth/script.scriptapp"
+  ],
+  "urlFetchWhitelist": [
+    "https://plot.chilu.workers.dev/api/gas-sync/",
+    "https://www.googleapis.com/drive/v3/files/"
+  ]
+}

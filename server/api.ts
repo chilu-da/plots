@@ -1,3 +1,4 @@
+import { enabled as gasEnabled, gasState, gasStorage, markGasEntry } from './gas.ts'
 import { listResources, selectedDriveFile } from './resources.ts'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
@@ -58,9 +59,9 @@ export function api<E extends object>(auth: (req: Request, env: E) => Promise<Co
   app.get('/api/session', async (c) => {
     const s = c.var.session,
       k = s.keys
-    const status = (await connectionStatus(s))
-      .filter((p) => p.connected && p.ready)
-      .map((p) => p.provider)
+    const providers = await connectionStatus(s)
+    const gas = providers.find((p) => p.provider === 'drive' && p.mode === 'gas' && p.connected)
+    const status = providers.filter((p) => p.connected && p.ready).map((p) => p.provider)
     const connections = status.flatMap((p) => (p === 'cloudflare' ? ['pages', 'worker'] : [p]))
     const replica = await s.db
       .prepare('SELECT generation FROM replica WHERE id=?')
@@ -72,7 +73,7 @@ export function api<E extends object>(auth: (req: Request, env: E) => Promise<Co
       workspace: s.workspace,
       user: s.actor,
       role: s.role,
-      storage: s.local ? 'local' : status.includes('drive') ? 'drive' : 'none',
+      storage: s.local ? 'local' : gas ? 'gas' : status.includes('drive') ? 'drive' : 'none',
       connections,
       actions: k.ALLOW_ACTIONS === 'yes' && s.role === 'owner',
     } satisfies Session)
@@ -89,9 +90,13 @@ export function api<E extends object>(auth: (req: Request, env: E) => Promise<Co
       ),
     ),
   )
-  app.post('/api/changes', async (c) =>
-    c.json(await commit(c.var.session, editSchema.parse(await c.req.json()))),
-  )
+  app.post('/api/changes', async (c) => {
+    const s = c.var.session
+    const change = await commit(s, editSchema.parse(await c.req.json()))
+    if (change.item.kind === 'file' && !change.item.deleted)
+      await markGasEntry(s, change.item.id, change.item.hash!)
+    return c.json(change)
+  })
   app.get('/api/files/:id/versions', async (c) => {
     const id = idSchema.parse(c.req.param('id'))
     const before = z.coerce
@@ -125,9 +130,23 @@ export function api<E extends object>(auth: (req: Request, env: E) => Promise<Co
   app.get('/api/blobs/:hash', async (c) => {
     const s = c.var.session,
       info = await blobInfo(s, hashSchema.parse(c.req.param('hash')))
-    s.storage ??= await connectedDrive(s)
+    // A previously stored OAuth blob may have the same content as a GAS import.
+    // Keep its old location intact, but prefer the verified cache for the bridge owner.
+    const cached =
+      info &&
+      s.primaryOwner &&
+      !s.personal &&
+      !s.local &&
+      s.workspace === s.keys.WORKSPACE &&
+      (await sql(s, 'SELECT 1 FROM gas_cache WHERE workspace=? AND hash=?', c.req.param('hash')).first())
+    if (cached) s.storage = gasStorage(s)
+    else if (info?.location.startsWith('gas:')) {
+      if (!s.primaryOwner || s.personal || s.local || s.workspace !== s.keys.WORKSPACE)
+        fail(404, 'ファイルを取得できません。')
+      s.storage = gasStorage(s)
+    } else s.storage ??= await connectedDrive(s)
     if (!info || !s.storage) fail(404, 'ファイルを取得できません。')
-    const file = await s.storage.read(info.location)
+    const file = await s.storage.read(cached ? 'gas:' + c.req.param('hash') : info.location)
     if (!file.ok || !file.body) fail(502, '保存先からファイルを取得できません。')
     return new Response(file.body, {
       headers: {
@@ -144,6 +163,10 @@ export function api<E extends object>(auth: (req: Request, env: E) => Promise<Co
     const s = c.var.session
     writable(s)
     s.storage ??= await connectedDrive(s)
+    if (!s.storage) {
+      const state = await gasState(s)
+      if (state && !state.paused) s.storage = gasStorage(s)
+    }
     if (!s.storage) fail(503, 'Google Drive が未接続です。ファイルはこの端末で送信を待っています。')
     const hash = hashSchema.parse(c.req.param('hash'))
     const { size, pos } = z
@@ -171,6 +194,17 @@ export function api<E extends object>(auth: (req: Request, env: E) => Promise<Co
         location,
       ).run()
     return c.json({ next, done: !!location && next === size })
+  })
+  app.post('/api/gas-preference', async (c) => {
+    const s = c.var.session
+    if (!gasEnabled(s)) fail(403, '所有者のみ操作できます。')
+    const { paused } = z.object({ paused: z.boolean() }).parse(await c.req.json())
+    const row = await s.db
+      .prepare('UPDATE gas_state SET paused=? WHERE workspace=? AND key_id=?')
+      .bind(+paused, s.workspace, s.keys.PLOT_GAS_KEY_HASH!)
+      .run()
+    if (!row.meta.changes) fail(409, '初回接続が必要です。')
+    return c.json({ ok: true })
   })
   app.get('/api/drive-picker/config', async (c) => {
     const s = c.var.session

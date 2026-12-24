@@ -25,6 +25,11 @@ export type Connection = {
   provider: Provider
   ready: boolean
   connected: boolean
+  mode?: 'gas'
+  gasChecked?: number
+  gasSuccess?: number
+  oauthReady?: boolean
+  paused?: boolean
   access?: 'public-read'
   selectionSetup?: 'figma-projects'
   restriction?: 'local' | 'personal'
@@ -112,6 +117,14 @@ function Setup({ item, retry, busy }: { item: Connection; retry: () => Promise<v
   )
 }
 function stateText(p: Connection) {
+  if (p.mode === 'gas')
+    return p.paused
+      ? '同期を停止中'
+      : p.gasSuccess
+        ? '最終同期：' + new Date(p.gasSuccess).toLocaleString('ja-JP')
+        : p.gasChecked
+          ? '接続済み・初回の自動同期待ち'
+          : 'Apps Script の初回接続待ち'
   if (p.restriction === 'local') return 'クラウド版のみ'
   if (p.restriction === 'personal') return 'このワークスペースでは利用不可'
   return p.ready ? (p.connected ? '接続済み' : '未接続') : p.connected ? '設定を確認' : '初期設定が必要'
@@ -125,7 +138,9 @@ export function IntegrationSettings({ only }: { only?: Provider }) {
     only || (deep && Object.hasOwn(integrationNames, deep) ? (deep as Provider) : undefined)
   const parentSection = parts[2] === 'storage' ? 'storage' : 'connections'
   const isDetail = !!deep
-  const guide = items?.find((i) => i.provider === visibleProvider && !i.ready && isDetail)
+  const guide = items?.find(
+    (i) => i.provider === visibleProvider && !i.ready && i.mode !== 'gas' && isDetail,
+  )
   const route = (p: Provider) => '#/settings/' + parentSection + '/' + p
   const [notice, setNotice] = useState('')
   const running = useRef(false)
@@ -240,6 +255,41 @@ export function IntegrationSettings({ only }: { only?: Provider }) {
                         <CaretRight />
                       </a>
                     </Button>
+                  ) : p.mode === 'gas' ? (
+                    <>
+                      <span>Apps Script · Plot専用フォルダ</span>
+                      <span>1ファイル512 KiBまで、5分ごとに同期</span>
+                      {p.gasChecked ? (
+                        <Button
+                          variant="secondary"
+                          disabled={busy}
+                          onClick={() =>
+                            run(async () => {
+                              await post('gas-preference', { paused: !p.paused })
+                              await reload()
+                            })
+                          }
+                        >
+                          {p.paused ? '同期を再開' : '同期を停止'}
+                        </Button>
+                      ) : null}
+                      <Button
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() =>
+                          run(async () => {
+                            await reload()
+                          })
+                        }
+                      >
+                        状態を更新
+                      </Button>
+                      {p.oauthReady && (
+                        <Button variant="secondary" disabled={busy} onClick={() => connect(p)}>
+                          OAuth で接続
+                        </Button>
+                      )}
+                    </>
                   ) : p.ready ? (
                     <>
                       <Button

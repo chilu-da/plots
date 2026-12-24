@@ -113,7 +113,7 @@ export type Session = {
   workspace: string
   user: string
   role: 'owner' | 'editor' | 'viewer'
-  storage: 'local' | 'drive' | 'none'
+  storage: 'local' | 'drive' | 'gas' | 'none'
   connections: string[]
   actions: boolean
 }
