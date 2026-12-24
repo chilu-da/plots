@@ -194,11 +194,15 @@ test('ファイルの版管理、未接続の連携先、アーカイブと絞�
     .poll(
       async () =>
         await p.evaluate(async () => {
-          const data = await (await fetch('/api/changes')).json()
-          return data.filter(
-            (x: { item: { name: string; version: number } }) =>
-              x.item.name === '経過.txt' && x.item.version === 2,
-          ).length
+          let after = 0
+          for (;;) {
+            const data: { cursor: number; item: { name: string; version: number } }[] = await (
+              await fetch('/api/changes?after=' + after)
+            ).json()
+            if (data.some((x) => x.item.name === '経過.txt' && x.item.version === 2)) return 1
+            if (data.length < 50) return 0
+            after = data.at(-1)!.cursor
+          }
         }),
     )
     .toBeGreaterThan(0)
