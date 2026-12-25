@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test'
 test('メモの形式、別フレーム、Markdown即時変換、保存、戻る', async ({ page: p }) => {
   await p.goto('/')
   await p.getByRole('button', { name: '新規作成', exact: true }).click()
-  await p.getByLabel('プロジェクト名').fill('メモ編集 ' + Date.now())
+  await p.getByLabel('プロジェクト名', { exact: true }).fill('メモ編集 ' + Date.now())
   await p.getByRole('button', { name: '作成', exact: true }).click()
   await p
     .getByRole('navigation', { name: 'プロジェクト内' })

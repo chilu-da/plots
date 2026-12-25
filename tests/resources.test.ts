@@ -426,7 +426,7 @@ test('GitHub一覧はPR詳細チェックを遅延し、選択したPRのみを�
   assert.equal(hits.filter((h) => h.endsWith('/reviews') || h.endsWith('/check-runs')).length, 2)
 })
 
-test('Figmaのレイヤーツリーと画像は登録済みファイルのみ。キャッシュと所有者権限を検証', async (t) => {
+test('Figmaのレイヤーツリーと画像は登録済みファイルのみ。再認可と所有者権限を検証', async (t) => {
   const { req, credential, target, s } = setup(t)
   await credential('figma', { token: 'fig', expires: Date.now() + 1000000 })
   const id = await target('figma', 'https://www.figma.com/design/fileA/Design')
@@ -466,19 +466,19 @@ test('Figmaのレイヤーツリーと画像は登録済みファイルのみ。
     }
     assert.equal(u.href, 'https://s3-alpha-sig.figma.com/preview')
     assert.equal(new Headers(init?.headers).get('authorization'), null)
-    return new Response(new Uint8Array([137, 80, 78, 71]), { headers: { 'Content-Type': 'image/png' } })
+    return new Response(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), { headers: { 'Content-Type': 'image/png' } })
   }
   const url = '/api/services/' + id + '/figma-tree?file=fileA'
   const tree = await (await req(url)).json()
   assert.equal(tree.pages[0].children[0].type, 'COMPONENT')
   assert.equal(tree.pages[0].children[0].children[0].name, 'Label')
   assert.equal((await req(url)).status, 200)
-  assert.equal(reads, 1)
+  assert.equal(reads, 2)
   assert.equal((await req(url.replace('fileA', 'unrelated'))).status, 404)
   const image = '/api/services/' + id + '/figma-image?file=fileA&node=1%3A2'
   assert.equal((await req(image)).headers.get('content-type'), 'image/png')
   assert.equal((await req(image)).status, 200)
-  assert.equal(renders, 1)
+  assert.equal(renders, 2)
   s.role = 'viewer'
   assert.equal((await req(url)).status, 403)
 })

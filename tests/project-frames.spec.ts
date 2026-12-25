@@ -4,7 +4,7 @@ async function project(page: Page) {
   const name = '編集部 ' + crypto.randomUUID()
   await page.goto('/')
   await page.getByRole('button', { name: '新規作成', exact: true }).click()
-  await page.getByLabel('プロジェクト名').fill(name)
+  await page.getByLabel('プロジェクト名', { exact: true }).fill(name)
   await page.getByRole('button', { name: '作成', exact: true }).click()
   return name
 }

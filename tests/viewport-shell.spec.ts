@@ -15,7 +15,7 @@ test('ホームのタブをサイドバーへ移し、長い一覧は画面内�
   await header.getByRole('button', { name: 'サイドバーを閉じる' }).click()
   await page.getByRole('button', { name: '新規作成', exact: true }).click()
   const name = 'スクロール ' + crypto.randomUUID()
-  await page.getByLabel('プロジェクト名').fill(name)
+  await page.getByLabel('プロジェクト名', { exact: true }).fill(name)
   await page.getByRole('button', { name: '作成', exact: true }).click()
   await expect(page.locator('.notice')).toHaveCount(0)
   const origin = new URL(page.url()).origin

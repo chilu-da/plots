@@ -122,7 +122,7 @@ test('Drive連携の個別ファイルを元データを複製せずファイル
   })
   await p.goto('/')
   await p.getByRole('button', { name: '新規作成', exact: true }).click()
-  await p.getByLabel('プロジェクト名').fill('Drive個別ファイル ' + crypto.randomUUID())
+  await p.getByLabel('プロジェクト名', { exact: true }).fill('Drive個別ファイル ' + crypto.randomUUID())
   await p.getByRole('button', { name: '作成', exact: true }).click()
   const nav = p.getByRole('navigation', { name: 'プロジェクト内' })
   await nav.getByRole('link', { name: '連携', exact: true }).click()

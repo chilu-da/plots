@@ -37,6 +37,13 @@ test('Figmaファイルを登録して実レイヤーを選びプレビューを
       },
     }),
   )
+  let inventoryCalls = 0
+  await p.route(/\/figma-components\?/, (r) => {
+    inventoryCalls++
+    return r.fulfill({
+      json: { components: [{ id: '9:1', name: '未使用のボタン', type: 'COMPONENT' }] },
+    })
+  })
   await p.route(/\/figma-image\?/, (r) =>
     r.fulfill({
       contentType: 'image/png',
@@ -48,7 +55,7 @@ test('Figmaファイルを登録して実レイヤーを選びプレビューを
   )
   await p.goto('/')
   await p.getByRole('button', { name: '新規作成', exact: true }).click()
-  await p.getByLabel('プロジェクト名').fill('デザイン ' + Date.now())
+  await p.getByLabel('プロジェクト名', { exact: true }).fill('デザイン ' + Date.now())
   await p.getByRole('button', { name: '作成', exact: true }).click()
   await p
     .getByRole('navigation', { name: 'プロジェクト内' })
@@ -60,8 +67,20 @@ test('Figmaファイルを登録して実レイヤーを選びプレビューを
   await p.getByRole('button', { name: 'Designを追加' }).click()
   const sidebar = p.getByRole('complementary', { name: 'Figmaレイヤー' })
   await expect(sidebar).toBeVisible()
+  expect(inventoryCalls).toBe(0)
+  const narrow = (p.viewportSize()?.width || 0) <= 700
+  if (narrow) await sidebar.getByRole('button', { name: 'カード', exact: true }).click()
   await expect(p.getByRole('img', { name: 'カードのプレビュー' })).toBeVisible()
+  if (narrow) await p.getByRole('button', { name: '戻る', exact: true }).click()
   await sidebar.getByRole('button', { name: '展開 カード' }).click()
   await sidebar.getByRole('button', { name: 'ボタン', exact: true }).click()
   await expect(p.getByRole('img', { name: 'ボタンのプレビュー' })).toBeVisible()
+  if (narrow) {
+    await expect(sidebar).not.toBeVisible()
+    await p.getByRole('button', { name: '戻る', exact: true }).click()
+  }
+  await sidebar.getByRole('button', { name: 'コンポーネント', exact: true }).click()
+  await sidebar.getByRole('button', { name: '未使用のボタン', exact: true }).click()
+  expect(inventoryCalls).toBe(1)
+  await expect(p.getByRole('img', { name: '未使用のボタンのプレビュー' })).toBeVisible()
 })

@@ -10,7 +10,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(page.locator('body')).toHaveCSS('background-color', base)
     await expect(header).toHaveCSS('background-color', base)
     await page.getByRole('button', { name: '新規作成', exact: true }).click()
-    await page.getByLabel('プロジェクト名').fill('画面確認 ' + crypto.randomUUID())
+    await page.getByLabel('プロジェクト名', { exact: true }).fill('画面確認 ' + crypto.randomUUID())
     await page.getByRole('button', { name: '作成', exact: true }).click()
     const nav = header.getByRole('navigation', { name: 'プロジェクト内' })
     for (const name of ['ファイル', 'タスク', 'メモ', '連携', 'チャット']) {

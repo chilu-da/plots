@@ -10,7 +10,7 @@ test('メンバーメニューとチャットタブ、共有リンク発行、�
 }) => {
   await page.goto('/')
   await page.getByRole('button', { name: '新規作成', exact: true }).click()
-  await page.getByLabel('プロジェクト名').fill('共同作業 ' + crypto.randomUUID())
+  await page.getByLabel('プロジェクト名', { exact: true }).fill('共同作業 ' + crypto.randomUUID())
   await page.getByRole('button', { name: '作成', exact: true }).click()
   const nav = page.getByRole('navigation', { name: 'プロジェクト内' })
   await openProjectMenuItem(page, 'メンバー')
@@ -55,7 +55,7 @@ test('メンバーメニューとチャットタブ、共有リンク発行、�
 test('入力欄の@で人・メモ・引用画像を選び、範囲を指定して送信する', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('button', { name: '新規作成', exact: true }).click()
-  await page.getByLabel('プロジェクト名').fill('メンション ' + crypto.randomUUID())
+  await page.getByLabel('プロジェクト名', { exact: true }).fill('メンション ' + crypto.randomUUID())
   await page.getByRole('button', { name: '作成', exact: true }).click()
   const nav = page.getByRole('navigation', { name: 'プロジェクト内' })
   await expect(nav).toBeVisible()
@@ -184,7 +184,7 @@ test('プロフィールのアイコンを設定・永続化し、メンバー�
   await page.getByRole('button', { name: '保存', exact: true }).click()
   await page.goto('/#/projects')
   await page.getByRole('button', { name: '新規作成', exact: true }).click()
-  await page.getByLabel('プロジェクト名').fill('プロフィール ' + crypto.randomUUID())
+  await page.getByLabel('プロジェクト名', { exact: true }).fill('プロフィール ' + crypto.randomUUID())
   await page.getByRole('button', { name: '作成', exact: true }).click()
   const nav = page.getByRole('navigation', { name: 'プロジェクト内' })
   await openProjectMenuItem(page, 'メンバー')
@@ -209,7 +209,7 @@ test('プロフィールのアイコンを設定・永続化し、メンバー�
 test('共有先では通常のプロジェクト画面とURLを使い、閲覧専用時に編集操作を出さない', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('button', { name: '新規作成', exact: true }).click()
-  await page.getByLabel('プロジェクト名').fill('共有画面 ' + crypto.randomUUID())
+  await page.getByLabel('プロジェクト名', { exact: true }).fill('共有画面 ' + crypto.randomUUID())
   await page.getByRole('button', { name: '作成', exact: true }).click()
   const nav = page.getByRole('navigation', { name: 'プロジェクト内' })
   await openProjectMenuItem(page, 'メンバー')
@@ -259,7 +259,7 @@ test('共有ファイルタブからフォルダへ複数ファイルを送信�
 }) => {
   await page.goto('/')
   await page.getByRole('button', { name: '新規作成', exact: true }).click()
-  await page.getByLabel('プロジェクト名').fill('共有アップロード ' + crypto.randomUUID())
+  await page.getByLabel('プロジェクト名', { exact: true }).fill('共有アップロード ' + crypto.randomUUID())
   await page.getByRole('button', { name: '作成', exact: true }).click()
   const nav = page.getByRole('navigation', { name: 'プロジェクト内' })
   await openProjectMenuItem(page, 'メンバー')
@@ -346,7 +346,7 @@ test('送信したチャットを縦三点・長押しメニューから編集�
 }) => {
   await page.goto('/')
   await page.getByRole('button', { name: '新規作成', exact: true }).click()
-  await page.getByLabel('プロジェクト名').fill('チャット編集 ' + crypto.randomUUID())
+  await page.getByLabel('プロジェクト名', { exact: true }).fill('チャット編集 ' + crypto.randomUUID())
   await page.getByRole('button', { name: '作成', exact: true }).click()
   const nav = page.getByRole('navigation', { name: 'プロジェクト内' })
   await openProjectMenuItem(page, 'メンバー')
@@ -419,7 +419,7 @@ test('送信したチャットを縦三点・長押しメニューから編集�
 test('長いチャット履歴を独立してスクロールし、入力欄を固定する', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('button', { name: '新規作成', exact: true }).click()
-  await page.getByLabel('プロジェクト名').fill('チャット履歴 ' + crypto.randomUUID())
+  await page.getByLabel('プロジェクト名', { exact: true }).fill('チャット履歴 ' + crypto.randomUUID())
   await page.getByRole('button', { name: '作成', exact: true }).click()
   const batch = Array.from({ length: 40 }, (_, i) => ({
     id: crypto.randomUUID(),

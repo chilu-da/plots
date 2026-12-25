@@ -1,4 +1,5 @@
 import { gasState } from './gas.ts'
+import { invalidatePublicCache, publicList } from './public-cache.ts'
 import { sql } from './store.ts'
 import { z } from 'zod'
 import { services, validService } from '../shared/model.ts'
@@ -20,6 +21,7 @@ export async function listResources(
   cursor?: string,
   folder?: string,
 ): Promise<ResourcePage> {
+  if (c.role !== 'owner') invalidatePublicCache(c.workspace)
   owner(c)
   const p = z.enum(Object.keys(services) as Service[]).parse(name)
   const page =
@@ -34,7 +36,10 @@ export async function listResources(
   if (p === 'drive' && cursor && !/^[a-zA-Z0-9_+/=.-]{1,1500}$/.test(cursor))
     fail(400, 'ページを開き直してください。')
   const source = p === 'pages' || p === 'worker' ? 'cloudflare' : p
-  const cred = await serviceCredential(c, source)
+  const cred = await serviceCredential(c, source).catch((err) => {
+    if (p === 'github') invalidatePublicCache(c.workspace)
+    throw err
+  })
   if (p === 'drive' && !cred?.token) {
     const state = await gasState(c)
     if (state && !state.paused) {
@@ -53,16 +58,28 @@ export async function listResources(
       }
     }
   }
-  if (!cred?.token) fail(409, services[p] + ' を設定で接続してください。')
+  if (!cred?.token) {
+    if (p === 'github') invalidatePublicCache(c.workspace)
+    fail(409, services[p] + ' を設定で接続してください。')
+  }
   const headers = {
     'User-Agent': 'Plot',
     Authorization: 'Bearer ' + cred.token,
     Accept: 'application/json',
   }
-  async function read(url: string) {
-    const res = await fetch(url, { headers, redirect: 'manual', signal: AbortSignal.timeout(15000) })
+  async function read(url: string, etag?: string) {
+    const res = await fetch(url, {
+      headers: { ...headers, ...(etag ? { 'If-None-Match': etag } : {}) },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(15000),
+    })
+    if (p === 'github' && etag && res.status === 304) return res
     if (res.status === 429 || (res.status === 403 && res.headers.get('x-ratelimit-remaining') === '0'))
       fail(429, '連携先の利用上限に達しました。時間をおいて再試行してください。')
+    if (p === 'github' && (res.status === 401 || res.status === 403)) {
+      invalidatePublicCache(c.workspace)
+      fail(403, services[p] + ' の一覧を取得できません。アカウントと読み取り権限を確認してください。')
+    }
     if (!res.ok)
       fail(502, services[p] + ' の一覧を取得できません。アカウントと読み取り権限を確認してください。')
     return res
@@ -71,22 +88,30 @@ export async function listResources(
   let items: Resource[] = [],
     next: string | undefined
   if (p === 'github') {
-    const res = await read(
+    const url =
       'https://api.github.com/' +
-        (cred.publicOnly ? 'user/repos?visibility=public&sort=updated&' : 'installation/repositories?') +
-        'per_page=50&page=' +
-        page,
-    )
+      (cred.publicOnly ? 'user/repos?visibility=public&sort=updated&' : 'installation/repositories?') +
+      'per_page=50&page=' +
+      page
     type Repo = { full_name: string; description?: string; private?: boolean }
-    const data = (await res.json()) as { repositories: Repo[] } | Repo[]
-    const rows = Array.isArray(data) ? data : data.repositories
-    const repos = cred.publicOnly ? rows.filter((x) => x.private === false) : rows
-    items = repos.map((x) => ({
-      target: x.full_name,
-      name: x.full_name,
-      detail: bounded(x.description, 150),
-    }))
-    if (/rel="next"/.test(res.headers.get('link') || '')) next = String(page + 1)
+    const load = async (previous?: { value: ResourcePage; etag?: string }) => {
+      const res = await read(url, previous?.etag)
+      if (res.status === 304 && previous) return previous
+      const data = (await res.json()) as { repositories: Repo[] } | Repo[]
+      const rows = Array.isArray(data) ? data : data.repositories
+      const repos = cred.publicOnly ? rows.filter((x) => x.private === false) : rows
+      const values = repos
+        .map((x) => ({ target: x.full_name, name: x.full_name, detail: bounded(x.description, 150) }))
+        .filter(
+          (x) => x.name && validService(p, x.target) && (!allow || allow.includes(p + ':' + x.target)),
+        )
+        .map((x) => ({ ...x, name: x.name.slice(0, 255) }))
+      const next = /rel="next"/.test(res.headers.get('link') || '') ? String(page + 1) : undefined
+      return { value: { items: values, next }, etag: res.headers.get('etag') || undefined }
+    }
+    if (cred.publicOnly && cred.cacheIdentity)
+      return publicList(c, cred.cacheIdentity, JSON.stringify(['github-candidates', page]), load)
+    return (await load()).value
   } else if (p === 'drive') {
     const params = new URLSearchParams({
       q: 'trashed = false',
