@@ -273,7 +273,7 @@ test('Plot のロゴとファビコンがシステム・外観設定に連動す
   const brand = page.locator('.plot-brand:visible')
   await expect(button(page, 'Plot')).toBeVisible()
   await expect(brand).toHaveCount(1)
-  const icon = page.locator('link[rel=icon]')
+  const icon = page.locator('link[rel=icon][type="image/svg+xml"]')
   await expect(brand.locator('.plot-symbol-light')).toBeVisible()
   await expect(icon).toHaveAttribute('href', '/assets/brand/plot-light.svg')
   await page.emulateMedia({ colorScheme: 'dark' })

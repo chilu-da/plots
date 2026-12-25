@@ -148,7 +148,14 @@ app.route('/', api<Env>(authenticate))
 export default {
   fetch(req: Request, env: Env) {
     const path = new URL(req.url).pathname
-    if (path === '/' || path.startsWith('/assets/')) return env.ASSETS.fetch(req)
+    if (
+      path === '/' ||
+      path === '/favicon.ico' ||
+      path === '/apple-touch-icon.png' ||
+      path.startsWith('/assets/')
+    ) {
+      return env.ASSETS.fetch(req)
+    }
     return app.fetch(req, env)
   },
 }

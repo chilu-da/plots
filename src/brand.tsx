@@ -5,7 +5,7 @@ const symbols = {
 
 export function updateBrandIcon(dark: boolean) {
   document
-    .querySelector<HTMLLinkElement>('link[rel="icon"]')
+    .querySelector<HTMLLinkElement>('link[rel="icon"][type="image/svg+xml"]')
     ?.setAttribute('href', dark ? symbols.dark : symbols.light)
 }
 
