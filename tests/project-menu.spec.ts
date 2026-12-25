@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test'
 
 test('プロジェクト名のメニューで全タブから設定・リネーム・アーカイブ・削除できる', async ({ page }) => {
   const name = '管理メニュー ' + crypto.randomUUID()
-  const renamed = '変更後 ' + '長いプロジェクト名'.repeat(15)
+  const renamed = '変更後 ' + '長いプロジェクト名'.repeat(15) + ' ' + crypto.randomUUID().slice(0, 8)
   await page.goto('/')
   await page.getByRole('button', { name: '新規作成', exact: true }).click()
   await page.getByLabel('プロジェクト名', { exact: true }).fill(name)

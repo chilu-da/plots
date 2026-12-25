@@ -127,7 +127,9 @@ export function Modal({
   busy = false,
   dirty = false,
   className,
+  allowLeave,
 }: {
+  allowLeave?: { current: boolean }
   className?: string
   title: string
   close: () => void
@@ -139,13 +141,13 @@ export function Modal({
   const route = useRef(location.hash)
   useEffect(() => {
     const check = (e: BeforeUnloadEvent) => {
-      if (dirty) {
+      if (dirty && !allowLeave?.current) {
         e.preventDefault()
         e.returnValue = true
       }
     }
     const leave = (e: HashChangeEvent) => {
-      if (!dirty || route.current === location.hash) return
+      if (allowLeave?.current || !dirty || route.current === location.hash) return
       if (busy || !confirm('入力した変更を破棄しますか？')) {
         e.stopImmediatePropagation()
         history.replaceState(null, '', route.current || location.pathname)
@@ -157,7 +159,7 @@ export function Modal({
       window.removeEventListener('beforeunload', check)
       window.removeEventListener('hashchange', leave, true)
     }
-  }, [dirty, busy])
+  }, [dirty, busy, allowLeave])
   function cancel() {
     if (!busy && (!dirty || confirm('入力した変更を破棄しますか？'))) close()
   }
@@ -286,7 +288,14 @@ export function Form({
   return inline ? (
     form
   ) : (
-    <Modal title={title} close={close} busy={busy} dirty={dirty} className={className}>
+    <Modal
+      title={title}
+      close={close}
+      busy={busy}
+      dirty={dirty}
+      className={className}
+      allowLeave={allowLeave}
+    >
       {form}
     </Modal>
   )

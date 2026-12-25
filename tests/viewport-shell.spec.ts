@@ -16,16 +16,20 @@ test('ホームのタブをサイドバーへ移し、長い一覧は画面内�
   await page.getByRole('button', { name: '新規作成', exact: true }).click()
   const name = 'スクロール ' + crypto.randomUUID()
   await page.getByLabel('プロジェクト名', { exact: true }).fill(name)
+  const created = page.waitForResponse(
+    (r) => r.url().endsWith('/api/changes') && r.request().method() === 'POST' && r.ok(),
+  )
   await page.getByRole('button', { name: '作成', exact: true }).click()
+  await expect(page.locator('header h1')).toHaveText(name)
+  const project = (await (await created).json()).item.id
   await expect(page.locator('.notice')).toHaveCount(0)
   const origin = new URL(page.url()).origin
-  const project = new URL(page.url()).hash.split('/')[2]
   const post = async (data: Record<string, unknown>) => {
     const res = await page.request.post('/api/changes', {
       headers: { 'X-Projects': '1', origin },
       data: { data, base: 0, op: crypto.randomUUID() },
     })
-    expect(res.ok()).toBeTruthy()
+    expect(res.ok(), await res.text()).toBeTruthy()
   }
   for (let i = 0; i < 35; i++) {
     await post({

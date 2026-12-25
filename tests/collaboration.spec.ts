@@ -259,7 +259,9 @@ test('共有ファイルタブからフォルダへ複数ファイルを送信�
 }) => {
   await page.goto('/')
   await page.getByRole('button', { name: '新規作成', exact: true }).click()
-  await page.getByLabel('プロジェクト名', { exact: true }).fill('共有アップロード ' + crypto.randomUUID())
+  await page
+    .getByLabel('プロジェクト名', { exact: true })
+    .fill('共有アップロード ' + crypto.randomUUID())
   await page.getByRole('button', { name: '作成', exact: true }).click()
   const nav = page.getByRole('navigation', { name: 'プロジェクト内' })
   await openProjectMenuItem(page, 'メンバー')
@@ -416,7 +418,7 @@ test('送信したチャットを縦三点・長押しメニューから編集�
   await peer.close()
 })
 
-test('長いチャット履歴を独立してスクロールし、入力欄を固定する', async ({ page }) => {
+test('長いチャット履歴を独立してスクロールし、入力欄を固定する', async ({ page, browserName }) => {
   await page.goto('/')
   await page.getByRole('button', { name: '新規作成', exact: true }).click()
   await page.getByLabel('プロジェクト名', { exact: true }).fill('チャット履歴 ' + crypto.randomUUID())
@@ -448,9 +450,16 @@ test('長いチャット履歴を独立してスクロールし、入力欄を�
   await expect(composer).toBeInViewport()
   const before = await composer.boundingBox()
   const headerBefore = await page.locator('.app-header').boundingBox()
-  const area = await history.boundingBox()
-  await page.mouse.move(area!.x + area!.width / 2, area!.y + area!.height / 2)
-  await page.mouse.wheel(0, -10000)
+  if (browserName === 'chromium') {
+    const area = await history.boundingBox()
+    await page.mouse.move(area!.x + area!.width / 2, area!.y + area!.height / 2)
+    await page.mouse.wheel(0, -10000)
+  } else {
+    // This WebKit build does not expose mouse.wheel; verify scroll containment directly.
+    await history.evaluate((el) => {
+      el.scrollTop = 0
+    })
+  }
   await expect.poll(() => history.evaluate((el) => el.scrollTop)).toBe(0)
   expect(
     await page.evaluate(() => document.scrollingElement!.scrollHeight <= innerHeight + 1),
