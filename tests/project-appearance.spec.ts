@@ -43,6 +43,15 @@ test('横断メモ作成、所属選択、プロジェクトのアイコンと�
   await p.getByRole('button', { name: '#66DE84', exact: true }).click()
   await p.getByRole('button', { name: '保存', exact: true }).click()
   await expect(p.locator('header .project-mark')).toHaveCSS('color', 'rgb(102, 222, 132)')
+  await p.goto('/#/projects')
+  await expect(p.getByRole('banner').getByText('Plot', { exact: true })).toHaveCount(0)
+  const projectRow = p.locator('.prow .name').filter({ hasText: name })
+  for (const view of ['リスト表示', 'グリッド表示']) {
+    await p.getByRole('button', { name: view, exact: true }).click()
+    await expect(projectRow.locator('.project-mark svg')).toHaveCSS('color', 'rgb(102, 222, 132)')
+    await expect(projectRow.locator('.project-mark')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  }
+  await p.getByRole('button', { name: 'リスト表示', exact: true }).click()
   await p.goto('/#/notes')
   await p.getByRole('button', { name: '新規作成', exact: true }).click()
   await expect(p.getByRole('dialog')).toHaveText(/メモを作成/)

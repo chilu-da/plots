@@ -5,7 +5,9 @@ test('ホームのタブをサイドバーへ移し、長い一覧は画面内�
   await page.goto('/')
   const header = page.getByRole('banner')
   await expect(header.getByRole('navigation', { name: 'メイン' })).toHaveCount(0)
+  await expect(header.getByText('Plot', { exact: true })).toHaveCount(0)
   await header.getByRole('button', { name: 'サイドバーを開く' }).click()
+  await expect(header.getByText('Plot', { exact: true })).toHaveCount(0)
   const menu = page.getByRole('navigation', { name: 'サブメニュー' })
   for (const name of ['ホーム', 'ファイル', 'タスク', 'メモ', '受信箱', 'スター', 'ゴミ箱']) {
     await expect(menu.getByRole('link', { name, exact: true })).toBeVisible()

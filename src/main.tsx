@@ -433,15 +433,11 @@ function App({ d, shared }: { d?: Data; shared?: SharedFrame }) {
             <h1 className="frame-title" title={frameTitle}>
               <span className="project-name-text">{frameTitle}</span>
             </h1>
-          ) : (
-            <h1 className="frame-title" title={frameTitle || 'Plot'}>
-              {frameTitle ? (
-                <span className="project-name-text">{frameTitle}</span>
-              ) : (
-                <Brand size={22} />
-              )}
+          ) : frameTitle ? (
+            <h1 className="frame-title" title={frameTitle}>
+              <span className="project-name-text">{frameTitle}</span>
             </h1>
-          )}
+          ) : null}
         </div>
         {project && !noteFrame && !projectSettings && (
           <FrameNav d={d} project={project.id} path={path} />
@@ -470,6 +466,9 @@ function App({ d, shared }: { d?: Data; shared?: SharedFrame }) {
       <div className={'shell' + (side && !mobile && canShowSide ? ' expanded' : '')}>
         {!mobile && canShowSide && (
           <aside className="workspace-sidebar" inert={!side}>
+            <a className="sidebar-brand" href="#/projects">
+              <Brand />
+            </a>
             <Side d={d} path={path} />
           </aside>
         )}
