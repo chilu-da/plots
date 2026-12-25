@@ -5,7 +5,7 @@ import worker from '../server/worker.ts'
 
 test('ブラウザーとiOSの入口をログインせず取得できる', async () => {
   const html = readFileSync('index.html', 'utf8')
-  const paths = ['/favicon.ico', '/assets/brand/plot-light.svg', '/apple-touch-icon.png']
+  const paths = ['/favicon.ico', '/assets/brand/plot-favicon.svg', '/apple-touch-icon.png']
   const fetched: string[] = []
   const env = {
     ASSETS: {
