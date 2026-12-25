@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { parseDrawing } from './handwriting.ts'
 import { linkedGigafileFile } from './gigafile.ts'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
@@ -31,6 +32,7 @@ export const noteFormats = {
   rich: 'リッチ',
   markdown: 'Markdown',
   board: 'ボード',
+  handwriting: '手書き',
 } as const
 export const services = {
   github: 'GitHub',
@@ -161,7 +163,13 @@ export const schema = z
             !i.mime
           : i.bytes !== undefined && !!i.hash
     if (i.kind === 'note' && i.noteFormat)
-      return !!i.project && !i.board && !i.shape && (i.noteFormat !== 'board' || !i.noteContent)
+      return (
+        !!i.project &&
+        !i.board &&
+        !i.shape &&
+        (i.noteFormat !== 'board' || !i.noteContent) &&
+        (i.noteFormat !== 'handwriting' || !!parseDrawing(i.noteContent || ''))
+      )
     if (i.kind === 'note')
       return (
         !!i.project &&

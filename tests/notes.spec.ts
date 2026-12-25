@@ -9,7 +9,7 @@ test('メモの形式、別フレーム、Markdown即時変換、保存、戻る
     .getByRole('link', { name: 'メモ', exact: true })
     .click()
   await p.getByRole('button', { name: '新規作成', exact: true }).click()
-  await expect(p.getByRole('radio')).toHaveCount(5)
+  await expect(p.getByRole('radio')).toHaveCount(6)
   await p.getByLabel('名前', { exact: true }).fill('Markdownテスト')
   await p.getByRole('radio', { name: 'Markdown', exact: true }).check()
   await p.getByRole('button', { name: '作成', exact: true }).click()

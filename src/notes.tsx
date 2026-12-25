@@ -6,6 +6,7 @@ import {
   TextT,
   MarkdownLogo,
   Chalkboard,
+  PencilSimple,
   Plus,
   CaretRight,
 } from '@phosphor-icons/react'
@@ -22,6 +23,7 @@ const marks = {
   rich: TextAa,
   markdown: MarkdownLogo,
   board: Chalkboard,
+  handwriting: PencilSimple,
 }
 function ProjectSelect({
   projects,

@@ -21,6 +21,7 @@ import Placeholder from '@tiptap/extension-placeholder'
 import { noteFormats, type Entry } from '../shared/model'
 import { editable, isShared, message, save, session, type Data } from './data'
 import { Button, Icon } from './ui'
+import { HandwritingEditor } from './handwriting-editor'
 type Format = keyof typeof noteFormats
 
 const limit = 120000
@@ -152,7 +153,9 @@ export function NoteEditor({ i, d }: { i: Entry; d: Data }) {
           </div>
         )}
       </div>
-      {i.noteFormat === 'plain' ? (
+      {i.noteFormat === 'handwriting' ? (
+        <HandwritingEditor key={i.id} value={value} writable={writable} update={update} />
+      ) : i.noteFormat === 'plain' ? (
         <textarea
           className="note-plain"
           aria-label="メモ本文"

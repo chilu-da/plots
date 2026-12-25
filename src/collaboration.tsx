@@ -546,7 +546,9 @@ export function Chat({ access, state }: { access: string; state: State }) {
   const selected = state.items.find((i) => i.id === target?.id)
   const quoted = messages.find((m) => m.id === quote?.id)
   const lines =
-    selected?.kind === 'note' && selected.noteFormat !== 'board' ? noteLines(selected) : undefined
+    selected?.kind === 'note' && selected.noteFormat !== 'board' && selected.noteFormat !== 'handwriting'
+      ? noteLines(selected)
+      : undefined
   const writable = state.signedIn && state.role !== 'viewer'
   const allCandidates: ChatReference[] = [
     ...people.map((p): ChatReference => ({
