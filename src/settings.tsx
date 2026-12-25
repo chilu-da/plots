@@ -1,5 +1,4 @@
 import { Account } from './account'
-import { updateSystemFavicon } from './brand'
 import { IntegrationSettings } from './integrations'
 import { useEffect, useState } from 'react'
 import {
@@ -52,8 +51,6 @@ export function applyTheme() {
   const theme = getTheme()
   const dark = theme === 'dark' || (theme === 'system' && system.matches)
   document.documentElement.classList.toggle('dark', dark)
-  // Browser chrome follows the device scheme independently of Plot’s appearance.
-  updateSystemFavicon(system.matches)
 }
 system.addEventListener('change', applyTheme)
 function Conflict({ i, remote }: { i: Entry; remote: Entry }) {

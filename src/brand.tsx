@@ -3,12 +3,6 @@ const symbols = {
   dark: '/assets/brand/plot-dark.svg',
 }
 
-export function updateSystemFavicon(dark: boolean) {
-  document
-    .querySelector<HTMLLinkElement>('link[rel="icon"][type="image/svg+xml"]')
-    ?.setAttribute('href', dark ? symbols.dark : symbols.light)
-}
-
 export function Brand({ size = 30 }: { size?: number }) {
   return (
     <span className="plot-brand">
