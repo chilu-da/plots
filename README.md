@@ -2,7 +2,6 @@
 
 個人用のプロジェクト管理 Web アプリ。
 
-## 利用する
 
 [Plot を開く](https://plot.chilu.workers.dev/)
 
