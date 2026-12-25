@@ -270,20 +270,20 @@ test('Plot の画面は外観設定に、ファビコンはシステム設定に
   await page.emulateMedia({ colorScheme: 'light' })
   await page.goto('/')
   await expect(page).toHaveTitle('Plot')
-  const icon = page.locator('link[rel=icon][type="image/svg+xml"]')
-  await expect(icon).toHaveAttribute('href', '/assets/brand/plot-light.svg')
+  const icon = page.locator('link[rel=icon][type="image/png"]')
+  await expect(icon).toHaveAttribute('href', '/assets/brand/plot-tab-light-v3.png')
   await expect(page.locator('html')).not.toHaveClass(/dark/)
   await page.emulateMedia({ colorScheme: 'dark' })
   await expect(page.locator('html')).toHaveClass(/dark/)
-  await expect(icon).toHaveAttribute('href', '/assets/brand/plot-dark.svg')
+  await expect(icon).toHaveAttribute('href', '/assets/brand/plot-tab-dark-v3.png')
   await page.goto('/#/settings/appearance')
   await button(page, 'ライト').click()
   await expect(page.locator('html')).not.toHaveClass(/dark/)
-  await expect(icon).toHaveAttribute('href', '/assets/brand/plot-dark.svg')
+  await expect(icon).toHaveAttribute('href', '/assets/brand/plot-tab-dark-v3.png')
   await button(page, 'ダーク').click()
   await page.emulateMedia({ colorScheme: 'light' })
   await expect(page.locator('html')).toHaveClass(/dark/)
-  await expect(icon).toHaveAttribute('href', '/assets/brand/plot-light.svg')
+  await expect(icon).toHaveAttribute('href', '/assets/brand/plot-tab-light-v3.png')
 
   await page.route('**/api/session', (route) =>
     route.fulfill({ status: 401, json: { error: '認証が必要です。' } }),
@@ -293,9 +293,9 @@ test('Plot の画面は外観設定に、ファビコンはシステム設定に
   await expect(page.getByRole('heading', { name: 'ログイン' })).toBeVisible()
   await expect(page.locator('.login-brand')).toHaveText('Plot')
   await expect(page.locator('.login-brand .plot-symbol-dark')).toBeVisible()
-  await expect(icon).toHaveAttribute('href', '/assets/brand/plot-light.svg')
+  await expect(icon).toHaveAttribute('href', '/assets/brand/plot-tab-light-v3.png')
   await page.emulateMedia({ colorScheme: 'dark' })
-  await expect(icon).toHaveAttribute('href', '/assets/brand/plot-dark.svg')
+  await expect(icon).toHaveAttribute('href', '/assets/brand/plot-tab-dark-v3.png')
 })
 
 test('アカウントメニューで名前を編集して保存できる', async ({ page }) => {
