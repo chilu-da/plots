@@ -42,6 +42,7 @@ export type ProjectLink = { id: string; role: Member['role']; invite: number; cr
 
 // Logical lines, not viewport wrapping: use the same definition for client and server.
 export function noteLines(i: Item) {
+  if (i.noteFormat === 'handwriting') return [] // Canvas marks do not have stable logical text lines.
   const raw = i.noteContent || i.body || ''
   if (i.noteFormat === 'plain' || i.noteFormat === 'markdown') return raw.split('\n')
   return raw

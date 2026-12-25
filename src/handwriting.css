@@ -1,0 +1,101 @@
+.handwriting-editor {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.handwriting-tools,
+.handwriting-selection,
+.handwriting-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.handwriting-tools {
+  gap: 12px;
+  padding-block: 8px;
+}
+.handwriting-group button[aria-pressed='true'] {
+  background: var(--muted);
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.handwriting-group select {
+  width: auto;
+  max-width: 100%;
+  min-height: 44px;
+}
+.handwriting-tools button,
+.handwriting-selection button {
+  min-width: 40px;
+  min-height: 40px;
+}
+.handwriting-text-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.handwriting-text-form textarea {
+  min-height: 5rem;
+  background: var(--muted);
+  color: var(--foreground);
+  padding: 12px;
+  border-radius: var(--radius-control);
+  resize: vertical;
+}
+.handwriting-viewport {
+  overflow: auto;
+  max-height: 70vh;
+  border: 1px solid var(--border);
+  min-width: 0;
+  overscroll-behavior: contain;
+  background: var(--background);
+}
+.handwriting-canvas {
+  display: block;
+  max-width: none;
+  height: auto;
+  background: var(--background);
+}
+.handwriting-canvas[data-drawing='true'] {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  cursor: crosshair;
+}
+.handwriting-canvas[data-drawing='false'] {
+  touch-action: pan-x pan-y;
+}
+.handwriting-canvas text {
+  user-select: none;
+  -webkit-user-select: none;
+}
+@media (max-width: 700px) {
+  .handwriting-tools {
+    gap: 8px;
+  }
+  .handwriting-tools button,
+  .handwriting-selection button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .handwriting-viewport {
+    max-height: 66vh;
+  }
+  .handwriting-group {
+    gap: 2px;
+  }
+}
+
+.handwriting-editor {
+  --handwriting-blue: #2469a7;
+  --handwriting-red: #a52525;
+  --handwriting-green: #22753b;
+}
+.dark .handwriting-editor {
+  --handwriting-blue: #66a2de;
+  --handwriting-red: #de6666;
+  --handwriting-green: #66de84;
+}
