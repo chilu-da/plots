@@ -115,6 +115,7 @@ test('Drive連携の個別ファイルを元データを複製せずファイル
       ],
     }),
   )
+  await p.route('**/drive-preview', (r) => r.fulfill({ status: 204 }))
   let blobTransfers = 0
   await p.route('**/api/blobs/**', (r) => {
     blobTransfers++
@@ -122,7 +123,7 @@ test('Drive連携の個別ファイルを元データを複製せずファイル
   })
   await p.goto('/')
   await p.getByRole('button', { name: '新規作成', exact: true }).click()
-  await p.getByLabel('プロジェクト名').fill('Drive個別ファイル ' + crypto.randomUUID())
+  await p.getByLabel('プロジェクト名', { exact: true }).fill('Drive個別ファイル ' + crypto.randomUUID())
   await p.getByRole('button', { name: '作成', exact: true }).click()
   const nav = p.getByRole('navigation', { name: 'プロジェクト内' })
   await nav.getByRole('link', { name: '連携', exact: true }).click()
@@ -136,6 +137,8 @@ test('Drive連携の個別ファイルを元データを複製せずファイル
     'aria-current',
     'page',
   )
+  await expect(p.getByRole('link', { name: 'Google Driveで開く', exact: true })).toBeVisible()
+  await p.getByRole('button', { name: '閉じる', exact: true }).click()
   await expect(p.getByRole('button', { name: '資料.pdf', exact: true })).toBeVisible()
   await expect(p.locator('.notice')).toHaveCount(0)
   await p.reload()

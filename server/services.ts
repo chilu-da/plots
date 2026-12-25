@@ -1,11 +1,12 @@
 import { gasState } from './gas.ts'
+import { invalidatePublicCache, publicList } from './public-cache.ts'
 import { z } from 'zod'
 import { idSchema, safeURL, type Entry } from '../shared/model.ts'
-import type { FigmaNode, FigmaTree } from '../shared/resources.ts'
 import type { Remote } from '../shared/service.ts'
 import { serviceCredential } from './integrations.ts'
 import { get, owner, sql, fail, type Context } from './store.ts'
 async function target(c: Context, id: string) {
+  if (c.role !== 'owner') invalidatePublicCache(c.workspace)
   owner(c)
   const item = await get(c, idSchema.parse(id))
   if (
@@ -14,11 +15,15 @@ async function target(c: Context, id: string) {
     !item.target ||
     !item.provider ||
     (await get(c, item.project!))?.deleted
-  )
+  ) {
+    invalidatePublicCache(c.workspace)
     fail(404, '連携先が見つかりません。')
+  }
   const allow = c.keys.ALLOWED_TARGETS?.split(',').map((x) => x.trim())
-  if (allow && !allow.includes(item.provider + ':' + item.target))
+  if (allow && !allow.includes(item.provider + ':' + item.target)) {
+    invalidatePublicCache(c.workspace)
     fail(403, 'この連携先の API は許可されていません。')
+  }
   return item
 }
 async function client(c: Context, item: Entry) {
@@ -28,7 +33,10 @@ async function client(c: Context, item: Entry) {
   const credential = await serviceCredential(
     c,
     p === 'github' || p === 'figma' || p === 'drive' ? p : 'cloudflare',
-  )
+  ).catch((err) => {
+    if (p === 'github') invalidatePublicCache(c.workspace)
+    throw err
+  })
   const key =
     credential?.token ||
     (p === 'github'
@@ -39,7 +47,10 @@ async function client(c: Context, item: Entry) {
           ? undefined
           : k.CF_API_TOKEN)
   const account = credential?.account || k.CF_ACCOUNT
-  if (!key || (!['github', 'figma', 'drive'].includes(p!) && !account)) fail(503, '未接続です。')
+  if (!key || (!['github', 'figma', 'drive'].includes(p!) && !account)) {
+    if (p === 'github') invalidatePublicCache(c.workspace)
+    fail(503, '未接続です。')
+  }
   const base =
     p === 'github'
       ? 'https://api.github.com/repos/' + t
@@ -54,16 +65,31 @@ async function client(c: Context, item: Entry) {
             (p === 'pages' ? '/pages/projects/' : '/workers/scripts/') +
             t
   if (p === 'github' && credential?.publicOnly) {
-    const res = await fetch(base, {
+    const visible = await fetch(base, {
       redirect: 'manual',
       headers: { 'User-Agent': 'Plot', Authorization: 'Bearer ' + key },
+      signal: AbortSignal.timeout(15000),
     })
-    if (!res.ok || ((await res.json()) as { private?: boolean }).private !== false)
+      .then(async (res) => {
+        if (
+          res.status === 429 ||
+          (res.status === 403 && res.headers.get('x-ratelimit-remaining') === '0')
+        )
+          fail(429, 'API の利用上限に達しました。制限の解除後に再試行してください。')
+        return res.ok && ((await res.json()) as { private?: boolean }).private === false
+      })
+      .catch((err) => {
+        invalidatePublicCache(c.workspace)
+        throw err
+      })
+    if (!visible) {
+      invalidatePublicCache(c.workspace)
       fail(403, '公開リポジトリのみ参照できます。')
+    }
   }
   const cloudflareReadOnly = (p === 'pages' || p === 'worker') && !!credential
   const readOnly = !!credential?.publicOnly || cloudflareReadOnly
-  const request = async (path: string, method = 'GET', body?: unknown) => {
+  const response = async (path: string, method = 'GET', body?: unknown, etag?: string) => {
     if (readOnly && method !== 'GET')
       fail(
         403,
@@ -77,6 +103,7 @@ async function client(c: Context, item: Entry) {
       headers: {
         'User-Agent': 'Plot',
         'Content-Type': 'application/json',
+        ...(etag ? { 'If-None-Match': etag } : {}),
         ...(p === 'figma' && !credential
           ? { 'X-Figma-Token': key }
           : { Authorization: 'Bearer ' + key }),
@@ -85,6 +112,11 @@ async function client(c: Context, item: Entry) {
     }
     let res = await fetch(base + path, { ...options, signal: AbortSignal.timeout(15000) })
     if (p === 'github' && method === 'GET' && [301, 302, 307, 308].includes(res.status)) {
+      // A redirect may change the repository whose visibility we just checked.
+      if (credential?.publicOnly) {
+        invalidatePublicCache(c.workspace)
+        fail(403, '公開リポジトリを選び直してください。')
+      }
       const location = res.headers.get('Location')
       if (location) {
         const redirect = new URL(location, base)
@@ -98,6 +130,7 @@ async function client(c: Context, item: Entry) {
         }
       }
     }
+    if (p === 'github' && etag && res.status === 304) return res
     if (res.status === 429 || (res.headers.get('x-ratelimit-remaining') === '0' && !res.ok))
       fail(429, 'API の利用上限に達しました。制限の解除後に再試行してください。')
     if (p === 'github' && method === 'GET' && path.startsWith('/commits?') && res.status === 409) {
@@ -105,7 +138,11 @@ async function client(c: Context, item: Entry) {
         .clone()
         .json()
         .catch(() => null)) as { message?: string } | null
-      if (error?.message === 'Git Repository is empty.') return []
+      if (error?.message === 'Git Repository is empty.') return Response.json([])
+    }
+    if (p === 'github' && (res.status === 401 || res.status === 403)) {
+      invalidatePublicCache(c.workspace)
+      fail(403, '連携先の認証と権限を確認してください。')
     }
     if (!res.ok)
       fail(
@@ -114,11 +151,18 @@ async function client(c: Context, item: Entry) {
           ? '連携先の認証と権限を確認してください。'
           : '連携先で処理できませんでした。',
       )
-    const data = await res.json()
+    return res
+  }
+  const request = async (path: string, method = 'GET', body?: unknown) => {
+    const data = await (await response(path, method, body)).json()
     if (data?.success === false) fail(502, '連携先で処理できませんでした。')
     return data
   }
-  return Object.assign(request, { readOnly })
+  return Object.assign(request, {
+    readOnly,
+    publicCredential: p === 'github' && credential?.publicOnly ? credential.cacheIdentity : undefined,
+    publicListResponse: (path: string, etag?: string) => response(path, 'GET', undefined, etag),
+  })
 }
 type Api = Awaited<ReturnType<typeof client>>
 async function checks(call: Api, sha: string) {
@@ -132,7 +176,7 @@ async function checks(call: Api, sha: string) {
       .join('、') || 'チェックなし'
   )
 }
-export async function inspect(c: Context, id: string): Promise<Remote[]> {
+export async function inspect(c: Context, id: string, kind?: string): Promise<Remote[]> {
   const item = await target(c, id)
   if (item.provider === 'drive' && (await gasState(c))) {
     const state = await gasState(c)
@@ -157,46 +201,77 @@ export async function inspect(c: Context, id: string): Promise<Remote[]> {
   const call = await client(c, item)
   const rows: Remote[] = []
   if (item.provider === 'github') {
-    const [pulls, issues, branches, commits] = await Promise.all(
-      [
-        '/pulls?state=all&per_page=8',
-        '/issues?per_page=10',
-        '/branches?per_page=10',
-        '/commits?per_page=10',
-      ].map((path) => call(path)),
-    )
-    for (const pr of pulls) {
-      rows.push({
-        type: 'PR',
-        id: String(pr.number),
-        label: '#' + pr.number + ' ' + pr.title,
-        url: pr.html_url,
-        sha: pr.head.sha,
-        mergeSha: pr.merged_at ? pr.merge_commit_sha : undefined,
-        branch: pr.head.ref,
-        base: pr.base.ref,
-        state: pr.merged_at ? 'マージ済み' : pr.state === 'open' ? '未マージ' : 'クローズ',
-        date: pr.merged_at || undefined,
-      })
+    const paths = {
+      PR: '/pulls?state=all&per_page=8',
+      Issue: '/issues?per_page=10',
+      ブランチ: '/branches?per_page=10',
+      コミット: '/commits?per_page=10',
     }
-    for (const i of issues)
-      if (!i.pull_request)
-        rows.push({
-          type: 'Issue',
-          id: String(i.number),
-          label: '#' + i.number + ' ' + i.title,
-          url: i.html_url,
-          state: i.state,
-        })
-    for (const b of branches) rows.push({ type: 'ブランチ', label: b.name, sha: b.commit.sha })
-    for (const r of commits)
-      rows.push({
-        type: 'コミット',
-        label: r.commit.message,
-        url: r.html_url,
-        sha: r.sha,
-        date: r.commit.author.date,
-      })
+    const selected = kind ? z.enum(['PR', 'Issue', 'ブランチ', 'コミット']).parse(kind) : undefined
+    const groups = selected ? [selected] : (Object.keys(paths) as (keyof typeof paths)[])
+    const projectRows = (group: keyof typeof paths, data: any[]): Remote[] => {
+      const fetched: Remote[] = []
+      for (const r of data) {
+        if (group === 'PR')
+          fetched.push({
+            type: 'PR',
+            id: String(r.number),
+            label: '#' + r.number + ' ' + r.title,
+            url: r.html_url,
+            sha: r.head.sha,
+            mergeSha: r.merged_at ? r.merge_commit_sha : undefined,
+            branch: r.head.ref,
+            base: r.base.ref,
+            state: r.merged_at ? 'マージ済み' : r.state === 'open' ? '未マージ' : 'クローズ',
+            date: r.merged_at || undefined,
+          })
+        else if (group === 'Issue' && !r.pull_request)
+          fetched.push({
+            type: 'Issue',
+            id: String(r.number),
+            label: '#' + r.number + ' ' + r.title,
+            url: r.html_url,
+            state: r.state,
+          })
+        else if (group === 'ブランチ') fetched.push({ type: group, label: r.name, sha: r.commit.sha })
+        else if (group === 'コミット')
+          fetched.push({
+            type: group,
+            label: r.commit.message,
+            url: r.html_url,
+            sha: r.sha,
+            date: r.commit.author.date,
+          })
+      }
+      return fetched.map((row) => ({
+        ...row,
+        label: row.label.slice(0, 16000),
+        url: row.url && safeURL(row.url) ? row.url : undefined,
+      }))
+    }
+    return (
+      await Promise.all(
+        groups.map(async (group) => {
+          // Public-only OAuth and exact target version; credentials and repo visibility
+          // were rechecked above, and this GET must itself be authorized even on reuse.
+          if (call.publicCredential)
+            return publicList<Remote[]>(
+              c,
+              call.publicCredential,
+              JSON.stringify(['github', item.id, item.version, item.target, group]),
+              async (previous) => {
+                const res = await call.publicListResponse(paths[group], previous?.etag)
+                if (res.status === 304 && previous) return previous
+                return {
+                  value: projectRows(group, await res.json()),
+                  etag: res.headers.get('etag') || undefined,
+                }
+              },
+            )
+          return projectRows(group, await call(paths[group]))
+        }),
+      )
+    ).flat()
   } else if (item.provider === 'drive') {
     const f = await call('?fields=id,name,mimeType,modifiedTime,size,trashed,webViewLink')
     if (f.trashed) fail(404, 'このファイルはGoogle Driveのゴミ箱にあります。')
@@ -220,12 +295,6 @@ export async function inspect(c: Context, id: string): Promise<Remote[]> {
     })
     if (c.keys.FIGMA_TEAM_IDS) {
       const files = await call('/files')
-      await cacheWrite(
-        c,
-        'figma-folder:' + item.id + ':' + item.version,
-        (files.files || []).map((f: { key: string }) => f.key),
-        5 * 60000,
-      )
       for (const f of (files.files || []).slice(0, 100))
         rows.push({
           type: 'デザイン',
@@ -391,164 +460,4 @@ export async function inspectDetail(c: Context, id: string, kind?: string, ref?:
       ['ブランチ保護', row.protected ? 'あり' : 'なし'],
     ],
   }
-}
-
-const fileKeyRule = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/)
-const nodeRule = z.string().regex(/^[a-zA-Z0-9:;_-]{1,200}$/)
-async function figmaFile(c: Context, id: string, file?: string) {
-  const item = await target(c, id)
-  if (item.provider !== 'figma') fail(400, 'Figmaの連携先を選んでください。')
-  let key: string
-  if (item.target!.startsWith('https://www.figma.com/files/project/')) {
-    key = fileKeyRule.parse(file)
-    // The file must actually belong to the linked folder. Never trust arbitrary keys from the browser.
-    const call = await client(c, item)
-    const cacheKey = 'figma-folder:' + item.id + ':' + item.version
-    let files = await cacheRead<string[]>(c, cacheKey)
-    if (!files) {
-      const data = await call('/files')
-      files = (data.files || [])
-        .map((f: { key: string }) => f.key)
-        .filter((key: string) => fileKeyRule.safeParse(key).success)
-      await cacheWrite(c, cacheKey, files, 5 * 60000)
-    }
-    if (!files?.includes(key)) fail(404, 'このプロジェクトのファイルではありません。')
-  } else {
-    key = fileKeyRule.parse(new URL(item.target!).pathname.split('/')[2])
-    if (file && file !== key) fail(404, 'この連携先のファイルではありません。')
-  }
-  // Check connection before returning even cached private information.
-  const credential = await serviceCredential(c, 'figma')
-  const token = credential?.token || c.keys.FIGMA_TOKEN
-  if (!token) fail(503, 'Figmaは未接続です。')
-  return {
-    key,
-    cacheKey: 'figma:' + item.id + ':' + item.version + ':' + key,
-    headers: (credential
-      ? { Authorization: 'Bearer ' + token }
-      : { 'X-Figma-Token': token }) as HeadersInit,
-  }
-}
-async function cacheRead<T>(c: Context, key: string): Promise<T | undefined> {
-  const row = await sql(
-    c,
-    'SELECT data FROM remote_cache WHERE workspace=? AND target=? AND expires>?',
-    key,
-    Date.now(),
-  ).first<{ data: string }>()
-  return row ? (JSON.parse(row.data) as T) : undefined
-}
-async function cacheWrite(c: Context, key: string, data: unknown, ttl: number) {
-  const encoded = JSON.stringify(data)
-  if (encoded.length <= 500000)
-    await sql(
-      c,
-      'INSERT OR REPLACE INTO remote_cache VALUES (?,?,?,?)',
-      key,
-      Date.now() + ttl,
-      encoded,
-    ).run()
-}
-async function figmaRequest(path: string, headers: HeadersInit) {
-  const res = await fetch('https://api.figma.com/v1/' + path, {
-    headers,
-    redirect: 'error',
-    signal: AbortSignal.timeout(15000),
-  })
-  if (res.status === 429) fail(429, 'FigmaのAPI利用上限に達しました。')
-  if (!res.ok) fail(502, 'Figmaの読み取り権限を確認してください。')
-  return res.json()
-}
-export async function figmaTree(
-  c: Context,
-  id: string,
-  file?: string,
-  refresh = false,
-): Promise<FigmaTree> {
-  const f = await figmaFile(c, id, file)
-  const cacheKey = f.cacheKey + ':tree'
-  if (refresh)
-    await sql(
-      c,
-      'DELETE FROM remote_cache WHERE workspace=? AND target LIKE ?',
-      f.cacheKey + ':image:%',
-    ).run()
-  const cached = await cacheRead<FigmaTree>(c, cacheKey)
-  if (cached && !refresh) return cached
-  const data = await figmaRequest('files/' + f.key + '?depth=5', f.headers)
-  let remaining = 2500,
-    truncated = false
-  function compact(n: any, depth: number): FigmaNode | undefined {
-    if (--remaining < 0) {
-      truncated = true
-      return
-    }
-    if (!nodeRule.safeParse(n.id).success) return
-    if (
-      depth >= 5 &&
-      ['FRAME', 'GROUP', 'COMPONENT', 'COMPONENT_SET', 'INSTANCE', 'SECTION'].includes(n.type)
-    )
-      truncated = true
-    return {
-      id: n.id,
-      name: String(n.name || '').slice(0, 255),
-      type: String(n.type || '').slice(0, 60),
-      children: (Array.isArray(n.children) ? n.children : [])
-        .map((child: any) => compact(child, depth + 1))
-        .filter(Boolean),
-    }
-  }
-  const tree = {
-    name: String(data.name || '').slice(0, 255),
-    pages: (data.document?.children || []).map((n: any) => compact(n, 1)).filter(Boolean),
-    truncated,
-  }
-  await cacheWrite(c, cacheKey, tree, 7 * 86400000)
-  return tree
-}
-function imageHost(value: string) {
-  try {
-    const u = new URL(value)
-    // Figma's image export storage, not a general-purpose URL proxy.
-    return (
-      u.protocol === 'https:' &&
-      !u.username &&
-      !u.password &&
-      !u.port &&
-      (u.hostname === 's3-alpha-sig.figma.com' ||
-        u.hostname === 'figma-alpha-api.s3.amazonaws.com' ||
-        /^figma-alpha-api\.s3[.-][a-z0-9-]+\.amazonaws\.com$/.test(u.hostname))
-    )
-  } catch {
-    return false
-  }
-}
-export async function figmaImage(c: Context, id: string, file?: string, node?: string) {
-  const f = await figmaFile(c, id, file)
-  const n = nodeRule.parse(node)
-  const cacheKey = f.cacheKey + ':image:' + n
-  let url = await cacheRead<string>(c, cacheKey)
-  if (!url || !imageHost(url)) {
-    const data = await figmaRequest(
-      'images/' + f.key + '?' + new URLSearchParams({ ids: n, format: 'png', scale: '1' }),
-      f.headers,
-    )
-    url = data.images?.[n]
-    if (!url || !imageHost(url)) fail(404, 'このレイヤーのプレビューを取得できません。')
-    await cacheWrite(c, cacheKey, url, 86400000)
-  }
-  const image = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(15000) })
-  if (
-    !image.ok ||
-    !image.headers.get('Content-Type')?.toLowerCase().startsWith('image/png') ||
-    !image.body
-  )
-    fail(502, 'プレビューを読み込めませんでした。')
-  return new Response(image.body, {
-    headers: {
-      'Content-Type': 'image/png',
-      'Cache-Control': 'private, no-store',
-      'X-Content-Type-Options': 'nosniff',
-    },
-  })
 }

@@ -8,7 +8,7 @@ for (const theme of ['light', 'dark'] as const) {
     await page.goto('/')
     const name = '状態テスト ' + crypto.randomUUID()
     await page.getByRole('button', { name: '新規作成', exact: true }).click()
-    await page.getByLabel('プロジェクト名').fill(name)
+    await page.getByLabel('プロジェクト名', { exact: true }).fill(name)
     await page.getByRole('button', { name: '作成', exact: true }).click()
     await expect(page.getByRole('navigation', { name: 'プロジェクト内' })).toBeVisible()
     const overview = page.locator('main .bar > .state-mark')

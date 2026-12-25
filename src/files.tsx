@@ -46,6 +46,8 @@ import {
 } from './ui'
 import { uid } from '../shared/model'
 import { context } from './lists'
+import { DrivePreview } from './drive-preview'
+import { isOwner } from './data'
 import { DetailPane } from './side-detail'
 
 export function picture(file: Entry) {
@@ -88,6 +90,7 @@ function Preview({ i, close }: { i: Entry; close: () => void }) {
   if (linkedDriveFile(i))
     return (
       <DetailPane title={i.name} onClose={close}>
+        {isOwner() && <DrivePreview key={i.id + ':' + i.version} id={i.id} name={i.name} file />}
         <Button asChild variant="secondary">
           <a href={i.url} target="_blank" rel="noreferrer">
             <ArrowSquareOut />

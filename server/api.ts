@@ -7,7 +7,9 @@ import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
 import { CHUNK, editSchema, idSchema, hashSchema, maxBytes, type Session } from '../shared/model.ts'
 import { blobInfo, changes, commit, fail, owner, purge, sql, writable, type Context } from './store.ts'
-import { inspect, execute, inspectDetail, figmaTree, figmaImage } from './services.ts'
+import { inspect, execute, inspectDetail } from './services.ts'
+import { figmaTree, figmaComponents, figmaImage } from './figma-preview.ts'
+import { drivePreview } from './drive-preview.ts'
 import { accountRoutes, type AuthContext } from './accounts.ts'
 import { connectedDrive, connectionStatus, integrationRoutes } from './integrations.ts'
 
@@ -267,14 +269,16 @@ export function api<E extends object>(auth: (req: Request, env: E) => Promise<Co
     ),
   )
   app.get('/api/services/:id/figma-tree', async (c) =>
+    c.json(await figmaTree(c.var.session, c.req.param('id'), c.req.query('file'))),
+  )
+  app.get('/api/services/:id/figma-components', async (c) =>
     c.json(
-      await figmaTree(
-        c.var.session,
-        c.req.param('id'),
-        c.req.query('file'),
-        c.req.query('refresh') === '1',
-      ),
+      await figmaComponents(c.var.session, c.req.param('id'), c.req.query('file'), c.req.raw.signal),
     ),
+  )
+  app.get('/api/services/:id/drive-preview', async (c) => drivePreview(c.var.session, c.req.param('id')))
+  app.get('/api/files/:id/drive-preview', async (c) =>
+    drivePreview(c.var.session, c.req.param('id'), true),
   )
   app.get('/api/services/:id/figma-image', async (c) =>
     figmaImage(c.var.session, c.req.param('id'), c.req.query('file'), c.req.query('node')),
@@ -284,7 +288,13 @@ export function api<E extends object>(auth: (req: Request, env: E) => Promise<Co
       await inspectDetail(c.var.session, c.req.param('id'), c.req.query('kind'), c.req.query('ref')),
     ),
   )
-  app.post('/api/services/:id', async (c) => c.json(await inspect(c.var.session, c.req.param('id'))))
+  app.post('/api/services/:id', async (c) => {
+    const raw = await c.req.text()
+    const body = z
+      .object({ kind: z.enum(['PR', 'Issue', 'ブランチ', 'コミット']).optional() })
+      .parse(raw ? JSON.parse(raw) : {})
+    return c.json(await inspect(c.var.session, c.req.param('id'), body.kind))
+  })
   app.post('/api/services/:id/execute', async (c) =>
     c.json(await execute(c.var.session, c.req.param('id'), await c.req.json())),
   )

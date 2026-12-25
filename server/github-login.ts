@@ -1,3 +1,4 @@
+import { invalidatePublicCache } from './public-cache.ts'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie'
@@ -212,6 +213,7 @@ export function githubLoginRoutes<E extends GitHubLoginEnv>(
   app.post('/auth/logout', async (c) => {
     if (c.req.header('origin') !== c.env.SITE_ORIGIN || new URL(c.req.url).origin !== c.env.SITE_ORIGIN)
       return c.text('送信元が一致しません。', 403)
+    invalidatePublicCache()
     const token = getCookie(c, sessionCookie)
     if (!token && !githubLoginEnabled(c.env) && !firebaseConfig(c.env))
       return c.redirect('/cdn-cgi/access/logout', 303)

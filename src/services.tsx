@@ -1,5 +1,5 @@
 import { projectHref } from './shared-route'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   ArrowClockwise,
   ArrowSquareOut,
@@ -13,12 +13,13 @@ import {
 import { services, uid, driveFileURL, linkedDriveFile, type Entry } from '../shared/model'
 import { match, type Remote } from '../shared/service'
 import type { Service, ServiceDetail } from '../shared/resources'
-import { type Data, session, isOwner, post, message, save } from './data'
+import { api, Problem, type Data, session, isOwner, post, message, save } from './data'
 import { available, Button, Form, date, link } from './ui'
 import { DetailPane } from './side-detail'
 import { providerIcons, ResourcePicker, settingsURL } from './resource-picker'
 import './resource-style.css'
-import { cached, clearRemoteCache, remoteRead } from './remote-cache'
+import { clearRemoteCache } from './remote-cache'
+import { DrivePreview } from './drive-preview'
 import { FigmaViewer } from './figma-viewer'
 
 const githubKinds = ['PR', 'Issue', 'ブランチ', 'コミット']
@@ -31,11 +32,13 @@ function ReadDetails({
   row,
   deploys,
   onMerge,
+  onAccessLost,
 }: {
   i: Entry
   row: Remote
   deploys: Remote[]
   onMerge: (row: Remote) => void
+  onAccessLost: (error: string) => void
 }) {
   const [data, set] = useState<ServiceDetail>(),
     [error, show] = useState('')
@@ -45,18 +48,20 @@ function ReadDetails({
     set(undefined)
     show('')
     if (i.provider === 'github')
-      remoteRead<ServiceDetail>(
+      api<ServiceDetail>(
         'services/' + i.id + '/detail?' + new URLSearchParams({ kind: row.type, ref }),
-        {},
+        { signal: ctrl.signal },
       )
         .then((x) => {
           if (!ctrl.signal.aborted) set(x)
         })
         .catch((e) => {
-          if (!ctrl.signal.aborted) show(message(e))
+          if (ctrl.signal.aborted) return
+          if (e instanceof Problem && [401, 403, 409, 412].includes(e.status)) onAccessLost(message(e))
+          else show(message(e))
         })
     return () => ctrl.abort()
-  }, [i.id, i.provider, row.type, ref])
+  }, [i.id, i.provider, i.version, row.type, ref, session.generation, session.workspace, session.user])
   const { preview, production } = match(row, deploys)
   return (
     <>
@@ -113,73 +118,114 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
   const q = new URLSearchParams(location.hash.split('?')[1])
   const current = connections.find((i) => i.id === q.get('select')) || connections[0]
   const id = current?.id
+  const selectedKind =
+    current?.provider === 'github'
+      ? githubKinds.find((g) => g === q.get('group')) || githubKinds[0]
+      : undefined
   const remote = current?.provider && session.connections.includes(current.provider) && isOwner()
   const depIds = connections
     .filter((i) => i.provider === 'pages' && i.id !== id)
     .map((i) => i.id)
     .join(',')
-  const pathFor = (id: string) => 'services/' + id
-  const [loaded, set] = useState<{ id: string; rows: Remote[] }>(),
+  const [loaded, set] = useState<{ key: string; rows: Remote[] }>(),
     [deploys, otherDeploy] = useState<Remote[]>([]),
     [error, show] = useState(''),
     [version, refresh] = useState(0)
-  const all =
-    id && remote ? (loaded?.id === id ? loaded.rows : cached<Remote[]>(pathFor(id))) : undefined
   const [action, ask] = useState<{ row: Remote; i: Entry; op: string }>(),
     [remove, unlink] = useState<Entry>()
   const [saved, note] = useState(''),
     [saving, submit] = useState(false)
-  const lastRefresh = useRef(0)
   const pending = d.pending.some((op) => op.data.id === id)
+  const adding = q.has('add')
+  const requestKey = JSON.stringify([
+    session.generation,
+    session.workspace,
+    session.user,
+    session.role,
+    id,
+    current?.target,
+    current?.version,
+    selectedKind,
+    version,
+    !!remote,
+    pending,
+    adding,
+  ])
+  const all = loaded?.key === requestKey ? loaded.rows : undefined
   useEffect(() => {
     const ctrl = new AbortController()
+    set(undefined)
     show('')
     note('')
+    if (
+      !id ||
+      !remote ||
+      pending ||
+      adding ||
+      (current?.provider === 'figma' &&
+        !current.target?.startsWith('https://www.figma.com/files/project/'))
+    )
+      return
+    api<Remote[]>('services/' + id, {
+      method: 'POST',
+      body: JSON.stringify({ kind: selectedKind }),
+      headers: { 'Content-Type': 'application/json' },
+      signal: ctrl.signal,
+    })
+      .then((rows) => {
+        if (!ctrl.signal.aborted) set({ key: requestKey, rows })
+      })
+      .catch((e) => {
+        if (!ctrl.signal.aborted) show(message(e))
+      })
+    return () => ctrl.abort()
+  }, [requestKey])
+  // Pages metadata is needed for an actual selected PR or commit only.
+  const wantDeploys =
+    (selectedKind === 'PR' || selectedKind === 'コミット') &&
+    !!all?.some((r) => r.type === selectedKind && !!r.sha && groupId(r) === q.get('detail'))
+  useEffect(() => {
+    const ctrl = new AbortController()
     otherDeploy([])
     if (
       !id ||
       !remote ||
       pending ||
-      q.has('add') ||
-      (current?.provider === 'figma' &&
-        !current.target?.startsWith('https://www.figma.com/files/project/'))
+      adding ||
+      !wantDeploys ||
+      !session.connections.includes('pages') ||
+      !depIds
     )
       return
-    const force = version !== lastRefresh.current
-    lastRefresh.current = version
-    const read = (id: string) =>
-      remoteRead<Remote[]>(
-        pathFor(id),
-        {
-          method: 'POST',
-          body: '{}',
-          headers: { 'Content-Type': 'application/json' },
-        },
-        force,
-      )
-    read(id)
-      .then((rows) => {
-        if (!ctrl.signal.aborted) set({ id, rows })
-      })
-      .catch((e) => {
-        if (!ctrl.signal.aborted) show(message(e))
-      })
-    if (current?.provider === 'github' && session.connections.includes('pages') && depIds)
-      void Promise.all(
-        depIds
-          .split(',')
-          .slice(0, 4)
-          .map((x) => read(x).catch(() => [])),
-      ).then((arr) => {
-        if (!ctrl.signal.aborted) otherDeploy(arr.flat())
-      })
+    void Promise.all(
+      depIds
+        .split(',')
+        .slice(0, 4)
+        .map((x) =>
+          api<Remote[]>('services/' + x, {
+            method: 'POST',
+            body: '{}',
+            headers: { 'Content-Type': 'application/json' },
+            signal: ctrl.signal,
+          }).catch(() => []),
+        ),
+    ).then((arr) => {
+      if (!ctrl.signal.aborted) otherDeploy(arr.flat())
+    })
     return () => ctrl.abort()
-  }, [id, version, remote, depIds, pending, current?.provider, q.has('add')])
+  }, [requestKey, depIds, wantDeploys])
   if (q.has('add') && isOwner()) {
     const service = q.get('add') || ''
     return (
       <ResourcePicker
-        key={service}
+        key={JSON.stringify([
+          service,
+          session.generation,
+          session.workspace,
+          session.user,
+          session.role,
+          session.connections,
+        ])}
         base={base}
         project={p}
         existing={connections}
@@ -320,7 +366,7 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
                   )
                 ) : (
                   <>
-                    {all && groups.length > 0 && (
+                    {groups.length > 0 && (
                       <nav aria-label="連携先の項目" className="resource-strip">
                         {groups.map((g) => (
                           <a key={g} aria-current={group === g ? 'page' : undefined} href={href(g)}>
@@ -378,7 +424,19 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
             row={selected}
             deploys={deploys}
             onMerge={(row) => ask({ row, i: current, op: uid() })}
+            onAccessLost={(err) => {
+              set(undefined)
+              otherDeploy([])
+              show(err)
+            }}
           />
+          {remote && current.provider === 'drive' && selected.type === 'ファイル' && (
+            <DrivePreview
+              key={current.id + ':' + current.version}
+              id={current.id}
+              name={selected.label}
+            />
+          )}
           {isOwner() &&
             current.provider === 'drive' &&
             selected.type === 'ファイル' &&

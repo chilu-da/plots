@@ -49,7 +49,7 @@ const visibleSQL = `NOT EXISTS (
  SELECT COALESCE(p.parent,p.project),a.depth+1 FROM ancestors a JOIN items p ON p.entity=a.id AND p.workspace=i.workspace WHERE a.depth<18
  )
  SELECT 1 FROM ancestors a JOIN items p ON p.entity=a.id AND p.workspace=i.workspace WHERE json_extract(p.data,'$.deleted')=1)`
-async function eligible(s: Context, id: string) {
+export async function eligible(s: Context, id: string) {
   return !!(await sql(
     s,
     `SELECT 1 FROM gas_entries g JOIN items i ON i.workspace=g.workspace AND i.entity=g.entity

@@ -248,3 +248,18 @@
     padding: 8px;
   }
 }
+
+/* Existing split layout, with a full-width detail frame on narrow screens. */
+.figma-sidebar .resource-strip {padding-inline:12px; gap:12px;}
+.figma-sidebar .resource-strip button {min-height:44px; border-block-end:2px solid transparent; background:none; padding:6px 0;}
+.figma-sidebar .resource-strip button[aria-current="page"] {border-block-end-color:var(--brand); color:var(--foreground);}
+.figma-panel-status {padding:12px; overflow-wrap:anywhere;}
+.figma-split > .min-w-0 {display:flex;flex-direction:column;}
+.figma-split > .min-w-0 > .figma-preview {flex:1;}
+@media (max-width:700px) {
+  .figma-split {border:0;border-radius:0;overflow:visible;min-height:0;}
+  .figma-split .figma-sidebar {border:0;max-height:none;}
+  .figma-split[data-mobile-detail="true"] .figma-sidebar {display:none;}
+  .figma-layer > button:last-child {min-height:44px;}
+  .figma-layer > button:first-child:not(:last-child) {min-width:36px;height:44px;}
+}

@@ -15,8 +15,7 @@ import {
 } from '@phosphor-icons/react'
 import { services, uid, validService, type Entry } from '../shared/model'
 import type { Resource, ResourcePage, Service } from '../shared/resources'
-import { message, save, session } from './data'
-import { remoteRead } from './remote-cache'
+import { api, message, save, session } from './data'
 import { Button, Search, Input } from './ui'
 
 export const providerIcons = {
@@ -64,7 +63,7 @@ export function ResourcePicker({
     }
     const controller = new AbortController()
     loading(true)
-    remoteRead<ResourcePage>(
+    api<ResourcePage>(
       'resources/' +
         service +
         (figmaFolder || more
@@ -74,10 +73,10 @@ export function ResourcePicker({
               ...(more ? { cursor: more } : {}),
             }).toString()
           : ''),
-      {},
+      { signal: controller.signal },
     )
       .then((data) => {
-        if (order === generation.current) {
+        if (!controller.signal.aborted && order === generation.current) {
           set((old) => [
             ...new Map([...(more ? old : []), ...data.items].map((row) => [row.target, row])).values(),
           ])
@@ -85,13 +84,18 @@ export function ResourcePicker({
         }
       })
       .catch((e) => {
-        if (!controller.signal.aborted && order === generation.current) show(message(e))
+        if (!controller.signal.aborted && order === generation.current) {
+          // A failed authorization or page read must not leave prior candidates visible.
+          set([])
+          page(undefined)
+          show(message(e))
+        }
       })
       .finally(() => {
         if (order === generation.current) loading(false)
       })
     return () => controller.abort()
-  }, [service, more, connected, figmaFolder])
+  }, [service, more, connected, figmaFolder, session.generation, session.workspace, session.user])
   const alreadyAdded = (row: Resource) =>
     existing.some(
       (i) =>

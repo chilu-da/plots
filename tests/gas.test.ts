@@ -69,7 +69,7 @@ test('private GAS: handshake, active owner only, upload, idempotent ack, guarded
   await commit(s, {
     op: uid(),
     base: 0,
-    data: { id: entity, name: '一.txt', kind: 'file', hash, bytes: 3 },
+    data: { id: entity, name: '一.txt', kind: 'file', hash, bytes: 3, mime: 'text/plain' },
   })
   const editor: Context = { ...s, primaryOwner: false, role: 'editor', actor: 'workspace-editor' }
   await assert.rejects(
@@ -98,6 +98,27 @@ test('private GAS: handshake, active owner only, upload, idempotent ack, guarded
   assert.equal((await script('ack', { entity, hash, driveId: 'differentFile001' })).status, 409)
   assert.deepEqual((await (await script('pull')).json()).items, [])
   assert.equal((await (await ui('resources/drive')).json()).items[0].target, driveId)
+  // Preview only the owner-verified mapping, without making any Google request.
+  const project = { kind: 'project', id: uid(), name: '連携' } as const
+  await commit(s, { op: uid(), base: 0, data: project })
+  const conn = {
+    kind: 'connection',
+    id: uid(),
+    name: '同期資料',
+    project: project.id,
+    provider: 'drive',
+    target: driveId,
+  } as const
+  await commit(s, { op: uid(), base: 0, data: conn })
+  const previewPath = 'services/' + conn.id + '/drive-preview'
+  const preview = await ui(previewPath)
+  assert.equal(preview.status, 200)
+  assert.equal(preview.headers.get('X-Plot-Preview-Type'), 'text/plain')
+  assert.equal(await preview.text(), 'abc')
+  const otherOwner = api(async () => ({ ...s, primaryOwner: false }))
+  assert.equal((await otherOwner.request('http://localhost/api/' + previewPath)).status, 409)
+  const viewer = api(async () => ({ ...s, role: 'viewer' }))
+  assert.equal((await viewer.request('http://localhost/api/' + previewPath)).status, 403)
   const next = await checksum(encoder.encode('abcd'))
   raw.prepare('INSERT INTO blobs VALUES(?,?,?,?)').run('local', next, 4, 'existing-oauth-location')
   const listed = await script('mapped')

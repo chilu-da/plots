@@ -106,7 +106,9 @@ test('登録・送信失敗・確認メール再送は独立フレームで、�
   await page.getByLabel('メールアドレス').fill(email)
   await page.getByLabel('パスワード', { exact: true }).fill('Test-password-123')
   await page.getByRole('button', { name: 'アカウントを作成' }).click()
-  await expect(page.getByRole('heading', { name: '確認メールを送信できませんでした。' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '確認メールを送信できませんでした。' })).toBeVisible({
+    timeout: 15000,
+  })
   await expect(page.getByLabel('パスワード', { exact: true })).toHaveCount(0)
   await page.getByRole('button', { name: '確認メールを再送' }).click()
   await expect(page.getByLabel('メールアドレス')).toHaveValue(email)

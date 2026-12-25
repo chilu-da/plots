@@ -1,3 +1,4 @@
+import { invalidatePublicCache } from './public-cache.ts'
 import { enabled as gasEnabled, gasState } from './gas.ts'
 import { CompactEncrypt, compactDecrypt, base64url, importPKCS8, SignJWT } from 'jose'
 import type { Hono } from 'hono'
@@ -131,15 +132,18 @@ async function writeSecret(
     .setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
     .encrypt(key(s))
     .catch(() => fail(503, '連携情報を暗号化できませんでした。'))
+  if (p === 'github') invalidatePublicCache(s.workspace)
   if (expected) {
-    return s.db
+    const result = await s.db
       .prepare(
         'UPDATE credentials SET secret=?,connected=? WHERE workspace=? AND provider=? AND secret=?',
       )
       .bind(secret, Number(connected), s.workspace, p, expected)
       .run()
+    if (p === 'github') invalidatePublicCache(s.workspace)
+    return result
   }
-  return sql(
+  const result = await sql(
     s,
     'INSERT INTO credentials VALUES(?,?,?,?) ON CONFLICT(workspace,provider) DO UPDATE SET secret=excluded.secret,connected=excluded.connected',
     p,
@@ -148,6 +152,8 @@ async function writeSecret(
   )
     .run()
     .catch(() => fail(503, '連携情報を保存できませんでした。'))
+  if (p === 'github') invalidatePublicCache(s.workspace)
+  return result
 }
 async function checked<T>(url: string, init: RequestInit = {}) {
   return checkedResponse<T>(await fetch(url, { ...init, redirect: 'manual' }))
@@ -415,6 +421,7 @@ export function integrationRoutes<E extends object>(app: Hono<AuthContext<E>>) {
     if (!configured(s, p)) fail(503, '連携に必要な設定を確認してください。')
     const { action } = z.object({ action: z.enum(['connect', 'disconnect']) }).parse(await c.req.json())
     if (action === 'disconnect') {
+      if (p === 'github') invalidatePublicCache(s.workspace)
       const old = await readSecret(s, p)
       if (old)
         await writeSecret(
@@ -452,13 +459,19 @@ export function integrationRoutes<E extends object>(app: Hono<AuthContext<E>>) {
   })
 }
 export async function serviceCredential(s: Context, p: Provider) {
-  if (!configured(s, p)) return
+  if (!configured(s, p)) {
+    if (p === 'github') invalidatePublicCache(s.workspace)
+    return
+  }
   const saved = await readSecret(s, p)
-  if (!saved) return
+  if (!saved) {
+    if (p === 'github') invalidatePublicCache(s.workspace)
+    return
+  }
   const { value } = saved
   if (p === 'github') {
     if (value.publicGithub && value.token && publicGithub(s))
-      return { token: value.token, publicOnly: true }
+      return { token: value.token, publicOnly: true, cacheIdentity: saved.record }
     if (!appConfigured(s) || !value.installation) return
     return {
       token: (

@@ -14,7 +14,7 @@ import {
   type Session,
 } from '../shared/model.ts'
 
-function scope() {
+export function scope() {
   return encodeURIComponent(JSON.stringify([session.generation, session.workspace, session.user]))
 }
 export class Problem extends Error {

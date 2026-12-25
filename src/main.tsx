@@ -268,6 +268,13 @@ function frameKey(hash: string) {
   if (/^\/p\/[^/]+\/connections$/.test(path)) return path
   return path + (params.size ? '?' + params.toString() : '')
 }
+function Startup() {
+  return (
+    <div className="plot-startup" role="status" aria-label="Plotを読み込み中">
+      <Brand size={48} />
+    </div>
+  )
+}
 function WorkspaceApp() {
   const d = useData()
   useSyncExternalStore(watch, () => syncState.counter)
@@ -275,7 +282,7 @@ function WorkspaceApp() {
 }
 function SharedApp({ access }: { access: string }) {
   const { state, error, load } = useStateInfo(access)
-  if (!state) return <Empty>{error || '読み込み中'}</Empty>
+  if (!state) return error ? <Empty>{error}</Empty> : <Startup />
   setSharedData(access, state.role, state.signedIn, state.project.id, load)
   const all = [state.project, ...state.items.filter((i) => i.id !== state.project.id)].sort(
     (a, b) => b.modified - a.modified,
@@ -356,7 +363,7 @@ function App({ d, shared }: { d?: Data; shared?: SharedFrame }) {
       scroll?.removeEventListener('scroll', record)
     }
   }, [hash, !!d])
-  if (!d) return <Empty>読み込み中</Empty>
+  if (!d) return <Startup />
   const path = hash.split('?')[0]
   const [, here, id, child, sub] = path.split('/')
   const project =
@@ -519,7 +526,7 @@ function App({ d, shared }: { d?: Data; shared?: SharedFrame }) {
   )
 }
 const root = createRoot(document.getElementById('root')!)
-root.render(<Empty>読み込み中</Empty>)
+root.render(<Startup />)
 const pendingShare = sessionStorage.getItem('plot-share-return')
 if (!location.hash && pendingShare && /^#\/(share|shared)\//.test(pendingShare)) {
   sessionStorage.removeItem('plot-share-return')

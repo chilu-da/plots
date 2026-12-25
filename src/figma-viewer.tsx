@@ -4,6 +4,7 @@ import {
   ArrowSquareOut,
   CaretDown,
   CaretRight,
+  CaretLeft,
   Diamond,
   FrameCorners,
   Stack,
@@ -15,9 +16,8 @@ import {
 import type { FigmaNode, FigmaTree } from '../shared/resources'
 import type { Remote } from '../shared/service'
 import type { Entry } from '../shared/model'
-import { message } from './data'
+import { api, message, scope } from './data'
 import { Button, Icon } from './ui'
-import { cached, remoteRead } from './remote-cache'
 
 const iconFor = (type: string) =>
   type === 'CANVAS' || type === 'SECTION'
@@ -91,11 +91,46 @@ function Preview({ id, file, node }: { id: string; file: string; node: FigmaNode
   const [loading, setLoading] = useState(true)
   const [version, retry] = useState(0)
   const [zoom, setZoom] = useState(100)
+  const [source, setSource] = useState('')
   const url =
     '/api/services/' +
     id +
     '/figma-image?' +
     new URLSearchParams({ file, node: node.id, retry: String(version) })
+  useEffect(() => {
+    const ctrl = new AbortController()
+    let src = ''
+    setSource('')
+    show('')
+    setLoading(true)
+    fetch(url, {
+      redirect: 'error',
+      cache: 'no-store',
+      signal: ctrl.signal,
+      headers: { 'X-Projects': '1', 'X-Projects-Scope': scope() },
+    })
+      .then(async (r) => {
+        if (!r.ok) {
+          const body = await r.json().catch(() => ({}))
+          throw new Error(body.error || 'プレビューを読み込めませんでした。')
+        }
+        if (r.headers.get('content-type')?.split(';')[0] !== 'image/png')
+          throw new Error('画像を表示できませんでした。')
+        const blob = await r.blob()
+        if (!ctrl.signal.aborted) setSource((src = URL.createObjectURL(blob)))
+      })
+      .catch((e) => {
+        if (!ctrl.signal.aborted) {
+          show(e instanceof TypeError ? 'プレビューを読み込めませんでした。' : e.message)
+          setLoading(false)
+        }
+      })
+    return () => {
+      ctrl.abort()
+      URL.revokeObjectURL(src)
+    }
+  }, [url])
+
   return (
     <div className="figma-preview">
       <div className="figma-preview-bar">
@@ -128,9 +163,9 @@ function Preview({ id, file, node }: { id: string; file: string; node: FigmaNode
               再試行
             </Button>
           </div>
-        ) : (
+        ) : source ? (
           <img
-            src={url}
+            src={source}
             alt={node.name + 'のプレビュー'}
             style={{
               width: zoom === 100 ? 'auto' : zoom + '%',
@@ -139,10 +174,10 @@ function Preview({ id, file, node }: { id: string; file: string; node: FigmaNode
             onLoad={() => setLoading(false)}
             onError={() => {
               setLoading(false)
-              show('プレビューを取得できませんでした。権限とAPI利用上限を確認してください。')
+              show('画像を表示できませんでした。')
             }}
           />
-        )}
+        ) : null}
       </div>
     </div>
   )
@@ -156,25 +191,80 @@ export function FigmaViewer({ connection, rows }: { connection: Entry; rows?: Re
     : new URL(connection.target!).pathname.split('/')[2]
   const path = 'services/' + connection.id + '/figma-tree?' + new URLSearchParams({ file: file || '' })
   const [loaded, setTree] = useState<{ file: string; data: FigmaTree }>()
-  const tree = loaded?.file === file ? loaded?.data : file ? cached<FigmaTree>(path) : undefined
+  const tree = loaded?.file === file ? loaded?.data : undefined
   const [error, show] = useState('')
   const [refresh, retry] = useState(0)
   const [selected, select] = useState<{ file: string; node: FigmaNode }>()
-  const node = selected?.file === file ? selected?.node : findRenderable(tree?.pages || [])
+  const [tab, setTab] = useState<'layers' | 'components'>('layers')
+  const [inventory, setInventory] = useState<{
+    file: string
+    revision: number
+    components: FigmaNode[]
+  }>()
+  const [componentError, setComponentError] = useState('')
+  const [componentRevision, retryComponents] = useState(0)
+  const [mobileDetail, setMobileDetail] = useState(false)
+  const [narrow, setNarrow] = useState(() => matchMedia('(max-width: 700px)').matches)
   useEffect(() => {
-    if (!file) return
-    let active = true
-    show('')
-    remoteRead<FigmaTree>(path + (refresh ? '&refresh=1' : ''), {}, refresh > 0)
+    const mq = matchMedia('(max-width: 700px)')
+    const change = () => setNarrow(mq.matches)
+    mq.addEventListener('change', change)
+    return () => mq.removeEventListener('change', change)
+  }, [])
+  const componentRows =
+    inventory?.file === file && inventory?.revision === componentRevision
+      ? inventory?.components
+      : undefined
+  useEffect(() => {
+    if (!file || tab !== 'components' || componentRows) return
+    const ctrl = new AbortController()
+    setComponentError('')
+    api<{ components: Array<Omit<FigmaNode, 'children'>> }>(
+      'services/' + connection.id + '/figma-components?' + new URLSearchParams({ file }),
+      { signal: ctrl.signal },
+    )
       .then((data) => {
-        if (active) setTree({ file, data })
+        if (!ctrl.signal.aborted)
+          setInventory({
+            file,
+            revision: componentRevision,
+            components: data.components.map((c) => ({ ...c, children: [] })),
+          })
       })
       .catch((e) => {
-        if (active) show(message(e))
+        if (!ctrl.signal.aborted) {
+          setInventory(undefined)
+          setComponentError(message(e))
+        }
       })
-    return () => {
-      active = false
+    return () => ctrl.abort()
+  }, [file, tab, connection.id, componentRevision, componentRows])
+  const openNode = (node: FigmaNode) => {
+    if (file) {
+      select({ file, node })
+      setMobileDetail(true)
     }
+  }
+
+  const node =
+    selected?.file === file
+      ? selected?.node
+      : tab === 'layers'
+        ? findRenderable(tree?.pages || [])
+        : undefined
+  useEffect(() => {
+    if (!file) return
+    const ctrl = new AbortController()
+    show('')
+    setTree(undefined)
+    api<FigmaTree>(path, { signal: ctrl.signal })
+      .then((data) => {
+        if (!ctrl.signal.aborted) setTree({ file, data })
+      })
+      .catch((e) => {
+        if (!ctrl.signal.aborted) show(message(e))
+      })
+    return () => ctrl.abort()
   }, [file, path, refresh])
   const external = folder ? files.find((r) => r.id === file)?.url : connection.target
   return (
@@ -187,6 +277,9 @@ export function FigmaViewer({ connection, rows }: { connection: Entry; rows?: Re
             onChange={(e) => {
               pick(e.target.value)
               select(undefined)
+              setMobileDetail(false)
+              setInventory(undefined)
+              retryComponents((v) => v + 1)
             }}
           >
             {files.map((f) => (
@@ -208,6 +301,9 @@ export function FigmaViewer({ connection, rows }: { connection: Entry; rows?: Re
             label="レイヤーを更新"
             onClick={() => {
               select(undefined)
+              setMobileDetail(false)
+              setInventory(undefined)
+              retryComponents((v) => v + 1)
               retry((v) => v + 1)
             }}
           >
@@ -231,32 +327,101 @@ export function FigmaViewer({ connection, rows }: { connection: Entry; rows?: Re
         </p>
       )}
       {tree && file && (
-        <div className="figma-split">
+        <div className="figma-split" data-mobile-detail={narrow && mobileDetail && !!node}>
           <aside className="figma-sidebar" aria-label="Figmaレイヤー">
             <h3>{tree.name}</h3>
-            <div className="figma-layer-heading">レイヤー</div>
-            <ul>
-              {tree.pages.map((p) => (
-                <Branch
-                  key={p.id}
-                  node={p}
-                  selected={node?.id}
-                  onSelect={(node) => select({ file, node })}
-                />
-              ))}
-            </ul>
-            {tree.truncated && <small>一部の深いレイヤーはFigmaで確認できます。</small>}
+            <nav aria-label="Figmaパネル" className="resource-strip">
+              <button
+                type="button"
+                aria-current={tab === 'layers' ? 'page' : undefined}
+                onClick={() => {
+                  setTab('layers')
+                  select(undefined)
+                  setMobileDetail(false)
+                }}
+              >
+                レイヤー
+              </button>
+              <button
+                type="button"
+                aria-current={tab === 'components' ? 'page' : undefined}
+                onClick={() => {
+                  setTab('components')
+                  select(undefined)
+                  setMobileDetail(false)
+                  setInventory(undefined)
+                  retryComponents((v) => v + 1)
+                }}
+              >
+                コンポーネント
+              </button>
+            </nav>
+            {tab === 'layers' ? (
+              <>
+                <ul>
+                  {tree.pages.map((p) => (
+                    <Branch key={p.id} node={p} selected={node?.id} onSelect={openNode} />
+                  ))}
+                </ul>
+                {tree.truncated && <small>一部の深いレイヤーはFigmaで確認できます。</small>}
+              </>
+            ) : componentError ? (
+              <div className="figma-panel-status">
+                <p role="alert">{componentError}</p>
+                <Button variant="secondary" onClick={() => retryComponents((v) => v + 1)}>
+                  再読み込み
+                </Button>
+              </div>
+            ) : !componentRows ? (
+              <p role="status" className="figma-panel-status">
+                コンポーネントを読み込み中
+              </p>
+            ) : componentRows.length === 0 ? (
+              <p className="figma-panel-status">このファイルにコンポーネントはありません。</p>
+            ) : (
+              <ul>
+                {componentRows.map((n) => (
+                  <li key={n.id}>
+                    <div className="figma-layer" data-selected={node?.id === n.id}>
+                      <button
+                        type="button"
+                        title={n.name}
+                        aria-current={node?.id === n.id ? 'true' : undefined}
+                        onClick={() => openNode(n)}
+                      >
+                        <Diamond size={16} />
+                        <span>
+                          {n.name ||
+                            (n.type === 'COMPONENT_SET' ? 'コンポーネントセット' : 'コンポーネント')}
+                        </span>
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
           </aside>
-          {node ? (
-            <Preview
-              key={file + ':' + node.id + ':' + refresh}
-              id={connection.id}
-              file={file}
-              node={node}
-            />
-          ) : (
-            <p>プレビューできるレイヤーがありません。</p>
-          )}
+          {(!narrow || mobileDetail) &&
+            (node ? (
+              <div className="min-w-0">
+                {narrow && (
+                  <Button variant="ghost" onClick={() => setMobileDetail(false)}>
+                    <CaretLeft />
+                    戻る
+                  </Button>
+                )}
+                <Preview
+                  key={file + ':' + node.id + ':' + refresh}
+                  id={connection.id}
+                  file={file}
+                  node={node}
+                />
+              </div>
+            ) : (
+              <p className="figma-panel-status">
+                プレビューする{tab === 'layers' ? 'レイヤー' : 'コンポーネント'}を選んでください。
+              </p>
+            ))}
         </div>
       )}
     </section>

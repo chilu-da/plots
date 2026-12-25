@@ -51,11 +51,11 @@ test('ログイン・設定・プロジェクト・共有も同じPlotアイコ�
   }
 })
 
-test('スクリプト起動前のファビコンはダーク版に固定', async ({ browser }) => {
+test('スクリプト起動前のファビコンはダーク版に固定', async ({ browser, baseURL }) => {
   const context = await browser.newContext({ javaScriptEnabled: false, colorScheme: 'dark' })
   const page = await context.newPage()
   try {
-    await page.goto('http://127.0.0.1:4392/')
+    await page.goto(baseURL!)
     const icon = page.locator('head link[rel="icon"]')
     await expect(icon).toHaveCount(1)
     await expect(icon).toHaveAttribute('href', '/assets/brand/plot-tab-dark-v3.png')
