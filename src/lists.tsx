@@ -1,6 +1,16 @@
 import { useState } from 'react'
 import { Tabs } from 'radix-ui'
-import { ArrowUpRight, CheckCircle, Circle, Rows, SquaresFour, Trash } from '@phosphor-icons/react'
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpRight,
+  CaretUpDown,
+  CheckCircle,
+  Circle,
+  Rows,
+  SquaresFour,
+  Trash,
+} from '@phosphor-icons/react'
 import {
   Actions,
   available,
@@ -20,6 +30,61 @@ import {
 import { editable, isOwner, purgeTrash, save, type Data } from './data'
 import { kinds, visible, type Entry } from '../shared/model'
 import { ProjectMark } from './project-appearance'
+import { taskSortColumns, taskSortFromString, sortTasks, type TaskSort } from './task-sort'
+
+function ProjectTags({ tags }: { tags?: readonly string[] }) {
+  if (!tags?.length) return null
+  return (
+    <span className="project-tags flex min-w-0 flex-wrap gap-1.5">
+      {tags.map((tag, index) => (
+        <span
+          key={index + ':' + tag}
+          className="project-tag max-w-full rounded-[8px] bg-[var(--neutral-200)] px-2 py-0.5 text-sm leading-5 font-normal text-foreground wrap-anywhere dark:bg-[var(--neutral-700)]"
+        >
+          {tag}
+        </span>
+      ))}
+    </span>
+  )
+}
+function TaskSortHeader({
+  sort,
+  change,
+}: {
+  sort: TaskSort | undefined
+  change: (value: string) => void
+}) {
+  return (
+    <div role="row" className="task labels">
+      {taskSortColumns.map(([key, label]) => {
+        const direction = sort?.key === key ? sort.direction : undefined
+        const Icon =
+          direction === 'ascending' ? ArrowUp : direction === 'descending' ? ArrowDown : CaretUpDown
+        const next = direction === 'ascending' ? 'descending' : 'ascending'
+        const name = label + 'を' + (next === 'ascending' ? '昇順' : '降順') + 'に並べ替える'
+        return (
+          <div key={key} role="columnheader" aria-sort={direction}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="task-sort-button min-h-8 h-auto gap-1 px-1 has-[>svg]:px-1 py-0.5 text-sm font-normal whitespace-nowrap"
+              aria-label={name}
+              title={name}
+              onClick={() => change(key + ':' + next)}
+            >
+              {label}
+              <Icon className="size-3.5" aria-hidden="true" />
+            </Button>
+          </div>
+        )
+      })}
+      <div className="task-sort-actions-heading" role="columnheader">
+        <span className="sr-only">操作</span>
+      </div>
+    </div>
+  )
+}
 const stateMarks = {
   未着手: 'neutral',
   進行中: 'active',
@@ -123,7 +188,7 @@ export function Projects({ d, notes = false }: { d: Data; notes?: boolean }) {
                   <ProjectMark item={i} size={24} />
                   <span>
                     {i.name}
-                    {!!i.tags?.length && <small>{i.tags.join('　')}</small>}
+                    <ProjectTags tags={i.tags} />
                   </span>
                 </a>
                 <StateMark value={i.state} />
@@ -150,7 +215,7 @@ export function Overview({ d, i }: { d: Data; i: Entry }) {
     <>
       <div className="bar">
         {i.archived ? <span>アーカイブ</span> : <StateMark value={i.state} />}
-        <span>{i.tags?.join('　')}</span>
+        <ProjectTags tags={i.tags} />
       </div>
       {i.body && <p className="whitespace-pre-wrap mb-8 max-w-prose">{i.body}</p>}
       {rows.length > 0 && (
@@ -165,6 +230,8 @@ export function Overview({ d, i }: { d: Data; i: Entry }) {
 export function Tasks({ d, p, selected }: { d: Data; p?: Entry; selected: string }) {
   const [filter, set] = useFilter('tasks' + p?.id, 'すべて')
   const [q, query] = useState('')
+  const [sortValue, setSort] = useFilter('taskSort:' + (p?.id ?? 'all'))
+  const sort = taskSortFromString(sortValue)
   const rows = available(d).filter(
     (i) =>
       i.kind === 'task' &&
@@ -189,17 +256,11 @@ export function Tasks({ d, p, selected }: { d: Data; p?: Entry; selected: string
         </div>
       </div>
       {rows.length ? (
-        <div className="tasks">
-          <div className="task labels">
-            <span>タスク</span>
-            <span>状態</span>
-            <span>優先度</span>
-            <span>期日</span>
-            <span>担当者</span>
-          </div>
-          {rows.map((i) => (
-            <div key={i.id} className="task row" data-selected={selected === i.id}>
-              <div className="name">
+        <div className="tasks" role="table" aria-label="タスク">
+          <TaskSortHeader sort={sort} change={setSort} />
+          {sortTasks(rows, sort).map((i) => (
+            <div key={i.id} className="task row" role="row" data-selected={selected === i.id}>
+              <div className="name" role="cell">
                 {editable() && (
                   <Icon
                     aria-pressed={i.state === '完了'}
@@ -216,11 +277,19 @@ export function Tasks({ d, p, selected }: { d: Data; p?: Entry; selected: string
                   {!p && <small>{context(i, d)}</small>}
                 </div>
               </div>
-              <StateMark value={i.state} />
-              <PriorityMark value={i.priority} />
-              <time>{i.due?.replaceAll('-', '/') || '—'}</time>
-              <span>{i.assignee || '—'}</span>
-              <Actions i={i} d={d} />
+              <div role="cell">
+                <StateMark value={i.state} />
+              </div>
+              <div role="cell">
+                <PriorityMark value={i.priority} />
+              </div>
+              <div role="cell">
+                <time>{i.due?.replaceAll('-', '/') || '—'}</time>
+              </div>
+              <span role="cell">{i.assignee || '—'}</span>
+              <div className="task-actions" role="cell">
+                <Actions i={i} d={d} />
+              </div>
             </div>
           ))}
         </div>

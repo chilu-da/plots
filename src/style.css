@@ -477,7 +477,16 @@ button.name {
   grid-template-columns: minmax(0, 1fr) 12% 13% 10rem 7.5rem;
 }
 .task {
-  grid-template-columns: minmax(0, 1fr) 10% 8% 7rem 12% 7.5rem;
+  grid-template-columns: minmax(0, 1fr) minmax(3.6rem, 10%) minmax(4.75rem, 8%) 7rem minmax(
+      4.75rem,
+      12%
+    ) 7.5rem;
+}
+.name .project-tags {
+  margin-top: 0.35rem;
+}
+.task-sort-button {
+  justify-content: flex-start;
 }
 .labels {
   font-size: 0.875rem;
@@ -708,6 +717,21 @@ form textarea {
   .labels {
     display: none;
   }
+  .tasks .task.labels {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem 0.65rem;
+    padding: 0.3rem 0;
+  }
+  .task-sort-button {
+    min-height: 2.75rem;
+  }
+  .task-sort-actions-heading {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
   .row:not(.labels) {
     display: flex;
     flex-wrap: wrap;
@@ -722,11 +746,13 @@ form textarea {
     font-size: 1rem;
   }
   .row > .actions,
+  .task > .task-actions,
   .file > .tools {
     margin-left: auto;
   }
   .row > time,
-  .row > span {
+  .row > span,
+  .task > [role='cell']:not(.name):not(.task-actions) {
     font-size: 0.875rem;
   }
   .row[data-selected='true'] {
@@ -757,6 +783,7 @@ form textarea {
     margin-bottom: 1.45rem;
   }
   .task > .actions,
+  .task > .task-actions,
   .prow > .actions {
     width: 100%;
   }
