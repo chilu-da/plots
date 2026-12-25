@@ -1,3 +1,4 @@
+import { branchDetail, commitDetail } from './github-detail.ts'
 import { gasState } from './gas.ts'
 import { invalidatePublicCache, publicList } from './public-cache.ts'
 import { z } from 'zod'
@@ -162,6 +163,7 @@ async function client(c: Context, item: Entry) {
     readOnly,
     publicCredential: p === 'github' && credential?.publicOnly ? credential.cacheIdentity : undefined,
     publicListResponse: (path: string, etag?: string) => response(path, 'GET', undefined, etag),
+    detailResponse: (path: string) => response(path),
   })
 }
 type Api = Awaited<ReturnType<typeof client>>
@@ -437,27 +439,10 @@ export async function inspectDetail(c: Context, id: string, kind?: string, ref?:
   }
   if (type === 'コミット') {
     if (!/^[a-f0-9]{40}$/i.test(key)) fail(400, 'コミットを選び直してください。')
-    const row = await call('/commits/' + key)
-    return {
-      title: row.commit.message.split('\n')[0],
-      body: row.commit.message.split('\n').slice(1).join('\n').trim(),
-      facts: [
-        ['SHA', row.sha],
-        ['作成者', row.commit.author?.name || '−'],
-        ['変更', `+${row.stats?.additions || 0} / −${row.stats?.deletions || 0}`],
-      ],
-      files: (row.files || []).slice(0, 100).map((x: { filename: string }) => x.filename),
-    }
+    const res = await call.detailResponse('/commits/' + key + '?per_page=100')
+    return commitDetail(await res.json(), /\brel="next"/.test(res.headers.get('Link') || ''))
   }
   if (key === '.' || key === '..' || /[\u0000-\u001f]/.test(key))
     fail(400, 'ブランチを選び直してください。')
-  const row = await call('/branches/' + encodeURIComponent(key))
-  return {
-    title: row.name,
-    body: row.commit?.commit?.message,
-    facts: [
-      ['先頭のコミット', row.commit?.sha],
-      ['ブランチ保護', row.protected ? 'あり' : 'なし'],
-    ],
-  }
+  return branchDetail(await call('/branches/' + encodeURIComponent(key)))
 }

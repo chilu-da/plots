@@ -9,6 +9,7 @@ import { CHUNK, editSchema, idSchema, hashSchema, maxBytes, type Session } from 
 import { blobInfo, changes, commit, fail, owner, purge, sql, writable, type Context } from './store.ts'
 import { inspect, execute, inspectDetail } from './services.ts'
 import { figmaTree, figmaComponents, figmaImage } from './figma-preview.ts'
+import { listFigmaWorks, selectedFigmaFile } from './figma-picker.ts'
 import { drivePreview } from './drive-preview.ts'
 import { accountRoutes, type AuthContext } from './accounts.ts'
 import { connectedDrive, connectionStatus, integrationRoutes } from './integrations.ts'
@@ -258,15 +259,20 @@ export function api<E extends object>(auth: (req: Request, env: E) => Promise<Co
   app.get('/api/drive-picker/file/:id', async (c) =>
     c.json(await selectedDriveFile(c.var.session, c.req.param('id'))),
   )
+  app.get('/api/figma-picker/file/:key', async (c) =>
+    c.json(await selectedFigmaFile(c.var.session, c.req.param('key'), c.req.raw.signal)),
+  )
   app.get('/api/resources/:provider', async (c) =>
-    c.json(
-      await listResources(
-        c.var.session,
-        c.req.param('provider'),
-        c.req.query('cursor'),
-        c.req.query('folder'),
-      ),
-    ),
+    c.req.param('provider') === 'figma' && c.req.query('view') === 'works'
+      ? c.json(await listFigmaWorks(c.var.session, c.req.query('cursor'), c.req.raw.signal))
+      : c.json(
+          await listResources(
+            c.var.session,
+            c.req.param('provider'),
+            c.req.query('cursor'),
+            c.req.query('folder'),
+          ),
+        ),
   )
   app.get('/api/services/:id/figma-tree', async (c) =>
     c.json(await figmaTree(c.var.session, c.req.param('id'), c.req.query('file'))),

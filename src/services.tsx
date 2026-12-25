@@ -5,6 +5,7 @@ import {
   ArrowSquareOut,
   FilePlus,
   CaretRight,
+  CaretLeft,
   GearSix,
   LinkBreak,
   NotePencil,
@@ -12,7 +13,7 @@ import {
 } from '@phosphor-icons/react'
 import { services, uid, driveFileURL, linkedDriveFile, type Entry } from '../shared/model'
 import { match, type Remote } from '../shared/service'
-import type { Service, ServiceDetail } from '../shared/resources'
+import type { ChangedFile, Service, ServiceDetail } from '../shared/resources'
 import { api, Problem, type Data, session, isOwner, post, message, save } from './data'
 import { available, Button, Form, date, link } from './ui'
 import { DetailPane } from './side-detail'
@@ -27,21 +28,76 @@ const rowKey = (r: Remote) => r.id || r.sha || r.label
 function groupId(r: Remote) {
   return r.type === 'ブランチ' ? r.label : rowKey(r)
 }
+function ChangeRow({ file: f }: { file: ChangedFile }) {
+  const summary = (
+    <span className="inline-grid min-w-0 max-w-full align-top gap-1 [overflow-wrap:anywhere]">
+      <span>{f.name}</span>
+      {f.previousName && <span className="text-sm">変更前: {f.previousName}</span>}
+      <span className="text-sm">
+        {[
+          f.status,
+          f.additions !== undefined ? '+' + f.additions : '',
+          f.deletions !== undefined ? '−' + f.deletions : '',
+        ]
+          .filter(Boolean)
+          .join(' · ')}
+      </span>
+    </span>
+  )
+  return (
+    <li className="min-w-0 py-2">
+      {f.patch ? (
+        <details>
+          <summary className="cursor-pointer py-1">{summary}</summary>
+          <pre
+            tabIndex={0}
+            aria-label={f.name + 'の差分'}
+            className="max-h-96 max-w-full overflow-auto py-2 text-sm"
+          >
+            <code>{f.patch}</code>
+          </pre>
+          {f.truncated && <small>差分の一部を表示しています。</small>}
+        </details>
+      ) : (
+        <>
+          {summary}
+          <small className="block">
+            {f.truncated ? '表示上限のため差分を省略しました。' : '表示できる差分はありません。'}
+          </small>
+        </>
+      )}
+    </li>
+  )
+}
+const formatTime = new Intl.DateTimeFormat('ja-JP', {
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  timeZoneName: 'short',
+})
+function DetailTime({ value }: { value: string }) {
+  return <time dateTime={value}>{formatTime.format(new Date(value))}</time>
+}
 function ReadDetails({
   i,
   row,
   deploys,
   onMerge,
   onAccessLost,
+  headHref,
 }: {
   i: Entry
   row: Remote
   deploys: Remote[]
   onMerge: (row: Remote) => void
   onAccessLost: (error: string) => void
+  headHref?: (sha: string) => string
 }) {
   const [data, set] = useState<ServiceDetail>(),
-    [error, show] = useState('')
+    [error, show] = useState(''),
+    [attempt, retry] = useState(0)
   const ref = groupId(row)
   useEffect(() => {
     const ctrl = new AbortController()
@@ -61,15 +117,32 @@ function ReadDetails({
           else show(message(e))
         })
     return () => ctrl.abort()
-  }, [i.id, i.provider, i.version, row.type, ref, session.generation, session.workspace, session.user])
+  }, [
+    i.id,
+    i.provider,
+    i.version,
+    row.type,
+    ref,
+    attempt,
+    session.generation,
+    session.workspace,
+    session.user,
+  ])
   const { preview, production } = match(row, deploys)
   return (
     <>
       <p className="resource-hint">{row.type}</p>
-      <h3>{data?.title || row.label}</h3>
-      {row.date && <p>{date(Date.parse(row.date))}</p>}
+      <h3 className="[overflow-wrap:anywhere]">{data?.title || row.label}</h3>
+      {row.date && !data?.authoredAt && <p>{date(Date.parse(row.date))}</p>}
       {i.provider === 'github' && !data && !error && <p role="status">詳細を読み込み中</p>}
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <div>
+          <p role="alert">{error}</p>
+          <Button variant="secondary" onClick={() => retry((v) => v + 1)}>
+            再読み込み
+          </Button>
+        </div>
+      )}
       {row.state && <p>{row.state}</p>}
       <dl className="resource-facts">
         {data?.facts
@@ -80,9 +153,49 @@ function ReadDetails({
               <dd>{v}</dd>
             </div>
           ))}
+        {data?.authoredAt && (
+          <div>
+            <dt>作成日時</dt>
+            <dd>
+              <DetailTime value={data.authoredAt} />
+            </dd>
+          </div>
+        )}
+        {data?.committedAt && (
+          <div>
+            <dt>コミット日時</dt>
+            <dd>
+              <DetailTime value={data.committedAt} />
+            </dd>
+          </div>
+        )}
       </dl>
+      {row.type === 'ブランチ' && data?.body && <h4>最新コミット</h4>}
       {data?.body && <p className="resource-body">{data.body}</p>}
-      {!!data?.files?.length && (
+      {headHref && data?.headSha && (
+        <Button asChild variant="secondary">
+          <a href={headHref(data.headSha)}>
+            コミットの変更を見る
+            <CaretRight aria-hidden="true" />
+          </a>
+        </Button>
+      )}
+      {data?.changes && (
+        <section aria-label="変更ファイル">
+          <h4>変更ファイル</h4>
+          {data.changes.length ? (
+            <ul>
+              {data.changes.map((f) => (
+                <ChangeRow key={f.name} file={f} />
+              ))}
+            </ul>
+          ) : (
+            <p>変更ファイルはありません。</p>
+          )}
+          {data.hasMoreFiles && <p>最初の100ファイルを表示しています。</p>}
+        </section>
+      )}
+      {!data?.changes && !!data?.files?.length && (
         <>
           <h4>変更ファイル</h4>
           <ul>
@@ -240,6 +353,12 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
   const selected = rows.find((r) => groupId(r) === q.get('detail'))
   const href = (group: string, detail?: string) =>
     base + '?' + new URLSearchParams({ select: id || '', group, ...(detail ? { detail } : {}) })
+  const branchHref = selected?.type === 'ブランチ' ? href(group, groupId(selected)) : undefined
+  const headRef = q.get('head')
+  const head = branchHref && headRef && /^[a-f0-9]{40}$/i.test(headRef) ? headRef : undefined
+  const detailRow: Remote | undefined = head
+    ? { type: 'コミット', sha: head, label: head.slice(0, 7) }
+    : selected
   async function addNote(r: Remote) {
     if (!r.url || saving) return
     submit(true)
@@ -323,6 +442,7 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
             <div className="resource-heading">
               <h3>{current.name}</h3>
               {remote &&
+                current.provider !== 'github' &&
                 (current.provider !== 'figma' ||
                   current.target?.startsWith('https://www.figma.com/files/project/')) && (
                   <Button
@@ -411,17 +531,28 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
           </Button>
         )}
       </div>
-      {current && current.provider !== 'figma' && selected && (
+      {current && current.provider !== 'figma' && selected && detailRow && (
         <DetailPane
           title={current.name}
           onClose={() => {
             location.hash = href(group)
           }}
         >
+          {head && branchHref && (
+            <Button asChild variant="ghost">
+              <a href={branchHref}>
+                <CaretLeft aria-hidden="true" />
+                ブランチに戻る
+              </a>
+            </Button>
+          )}
           <ReadDetails
-            key={current.id + ':' + groupId(selected) + ':' + version}
+            key={current.id + ':' + detailRow.type + ':' + groupId(detailRow) + ':' + version}
             i={current}
-            row={selected}
+            row={detailRow}
+            headHref={
+              !head && branchHref ? (sha) => branchHref + '&head=' + encodeURIComponent(sha) : undefined
+            }
             deploys={deploys}
             onMerge={(row) => ask({ row, i: current, op: uid() })}
             onAccessLost={(err) => {
@@ -453,7 +584,7 @@ export function Connections({ d, p }: { d: Data; p: Entry }) {
                 ファイルに追加
               </Button>
             ))}
-          {isOwner() && selected.url && (
+          {isOwner() && !head && selected.url && (
             <Button variant="secondary" disabled={saving} onClick={() => void addNote(selected)}>
               <NotePencil />
               メモに追加
