@@ -3,7 +3,7 @@ const symbols = {
   dark: '/assets/brand/plot-dark.svg',
 }
 
-export function updateBrandIcon(dark: boolean) {
+export function updateSystemFavicon(dark: boolean) {
   document
     .querySelector<HTMLLinkElement>('link[rel="icon"][type="image/svg+xml"]')
     ?.setAttribute('href', dark ? symbols.dark : symbols.light)

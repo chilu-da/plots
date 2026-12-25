@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="Projects symbol">
+  <style>
+    @media (prefers-color-scheme: dark) { .plot-stroke { stroke: #FFFFFF; } }
+  </style>
+  <path class="plot-stroke" d="M12 52V20A8 8 0 0 1 20 12H44A8 8 0 0 1 52 20V28A8 8 0 0 1 44 36H28" stroke="#1F2021" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="plot-stroke" d="M28 48H40" stroke="#1F2021" stroke-width="8" stroke-linecap="round"/>
+  <rect x="48" y="44" width="8" height="8" rx="2" fill="#66A2DE"/>
+</svg>

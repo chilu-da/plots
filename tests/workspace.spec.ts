@@ -266,23 +266,23 @@ test('未保存の入力は破棄確認で保護される。ライトの一覧�
   await width(p)
 })
 
-test('Plot のロゴとファビコンがシステム・外観設定に連動する', async ({ page }) => {
+test('Plot の画面は外観設定に、ファビコンはシステム設定に連動する', async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'light' })
   await page.goto('/')
   await expect(page).toHaveTitle('Plot')
-  const brand = page.locator('.plot-brand:visible')
-  await expect(button(page, 'Plot')).toBeVisible()
-  await expect(brand).toHaveCount(1)
   const icon = page.locator('link[rel=icon][type="image/svg+xml"]')
-  await expect(brand.locator('.plot-symbol-light')).toBeVisible()
   await expect(icon).toHaveAttribute('href', '/assets/brand/plot-light.svg')
+  await expect(page.locator('html')).not.toHaveClass(/dark/)
   await page.emulateMedia({ colorScheme: 'dark' })
-  await expect(brand.locator('.plot-symbol-dark')).toBeVisible()
+  await expect(page.locator('html')).toHaveClass(/dark/)
   await expect(icon).toHaveAttribute('href', '/assets/brand/plot-dark.svg')
   await page.goto('/#/settings/appearance')
   await button(page, 'ライト').click()
-  await page.goto('/#/projects')
-  await expect(brand.locator('.plot-symbol-light')).toBeVisible()
+  await expect(page.locator('html')).not.toHaveClass(/dark/)
+  await expect(icon).toHaveAttribute('href', '/assets/brand/plot-dark.svg')
+  await button(page, 'ダーク').click()
+  await page.emulateMedia({ colorScheme: 'light' })
+  await expect(page.locator('html')).toHaveClass(/dark/)
   await expect(icon).toHaveAttribute('href', '/assets/brand/plot-light.svg')
 
   await page.route('**/api/session', (route) =>
@@ -292,7 +292,10 @@ test('Plot のロゴとファビコンがシステム・外観設定に連動す
   await page.reload()
   await expect(page.getByRole('heading', { name: 'ログイン' })).toBeVisible()
   await expect(page.locator('.login-brand')).toHaveText('Plot')
-  await expect(page.locator('.login-brand .plot-symbol-light')).toBeVisible()
+  await expect(page.locator('.login-brand .plot-symbol-dark')).toBeVisible()
+  await expect(icon).toHaveAttribute('href', '/assets/brand/plot-light.svg')
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await expect(icon).toHaveAttribute('href', '/assets/brand/plot-dark.svg')
 })
 
 test('アカウントメニューで名前を編集して保存できる', async ({ page }) => {

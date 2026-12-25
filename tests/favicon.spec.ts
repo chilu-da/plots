@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test'
 
 test('ログイン・設定・プロジェクト・共有も同じPlotアイコンを使う', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' })
   for (const hash of [
     '#/projects',
     '#/settings/appearance',
@@ -10,7 +11,10 @@ test('ログイン・設定・プロジェクト・共有も同じPlotアイコ�
   ]) {
     await page.goto('/' + hash)
     const svg = page.locator('head link[rel="icon"][type="image/svg+xml"]')
-    await expect(svg).toHaveAttribute('href', /\/assets\/brand\/plot-(light|dark)\.svg/)
+    await expect(svg).toHaveAttribute('href', '/assets/brand/plot-dark.svg')
+    await page.emulateMedia({ colorScheme: 'light' })
+    await expect(svg).toHaveAttribute('href', '/assets/brand/plot-light.svg')
+    await page.emulateMedia({ colorScheme: 'dark' })
     await expect(page.locator('head link[rel="icon"][type="image/x-icon"]')).toHaveAttribute(
       'href',
       '/favicon.ico',
