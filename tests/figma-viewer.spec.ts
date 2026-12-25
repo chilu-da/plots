@@ -4,18 +4,25 @@ test('Figmaファイルを登録して実レイヤーを選びプレビューを
     const res = await r.fetch()
     await r.fulfill({ json: { ...(await res.json()), connections: ['figma'] } })
   })
-  await p.route('**/api/resources/figma', (r) =>
+  let selections = 0
+  await p.route('**/api/resources/figma?view=works', (r) =>
     r.fulfill({
       json: {
-        items: [{ name: 'デザインプロジェクト', target: 'https://www.figma.com/files/project/125' }],
+        items: [
+          { name: 'Design', target: 'https://www.figma.com/file/fileA', detail: 'Design team' },
+          { name: 'FigJam', target: 'https://www.figma.com/board/fileB', detail: 'Design team' },
+          { name: '旧プロジェクト', target: 'https://www.figma.com/files/project/125' },
+        ],
       },
     }),
   )
-  await p.route('**/api/resources/figma?folder=125', (r) =>
-    r.fulfill({ json: { items: [{ name: 'Design', target: 'https://www.figma.com/design/fileA' }] } }),
-  )
-  await p.route(/\/figma-tree\?/, (r) =>
-    r.fulfill({
+  await p.route('**/api/figma-picker/file/fileA', (r) => {
+    selections++
+    return r.fulfill({ json: { name: '採用作品', target: 'https://www.figma.com/design/fileA' } })
+  })
+  await p.route(/\/figma-tree\?/, (r) => {
+    expect(new URL(r.request().url()).searchParams.get('file')).toBe('fileA')
+    return r.fulfill({
       json: {
         name: 'デザイン',
         truncated: false,
@@ -35,8 +42,8 @@ test('Figmaファイルを登録して実レイヤーを選びプレビューを
           },
         ],
       },
-    }),
-  )
+    })
+  })
   let inventoryCalls = 0
   await p.route(/\/figma-components\?/, (r) => {
     inventoryCalls++
@@ -63,8 +70,12 @@ test('Figmaファイルを登録して実レイヤーを選びプレビューを
     .click()
   await p.getByRole('link', { name: '連携先を追加' }).click()
   await p.getByRole('link', { name: 'Figma / FigJam' }).click()
-  await p.getByRole('button', { name: 'デザインプロジェクトを開く' }).click()
+  await expect(p.getByRole('button', { name: 'Designを追加' })).toBeVisible()
+  await expect(p.getByRole('button', { name: 'FigJamを追加' })).toBeVisible()
+  await expect(p.getByRole('button', { name: /旧プロジェクト/ })).toHaveCount(0)
   await p.getByRole('button', { name: 'Designを追加' }).click()
+  await expect(p.getByRole('heading', { name: '採用作品' })).toBeVisible()
+  expect(selections).toBe(1)
   const sidebar = p.getByRole('complementary', { name: 'Figmaレイヤー' })
   await expect(sidebar).toBeVisible()
   expect(inventoryCalls).toBe(0)

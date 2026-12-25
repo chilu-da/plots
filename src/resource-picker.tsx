@@ -7,15 +7,15 @@ import {
   Cloud,
   FigmaLogo,
   GearSix,
-  Folder,
   GithubLogo,
   GoogleDriveLogo,
   Plus,
   Stack,
 } from '@phosphor-icons/react'
-import { services, uid, validService, type Entry } from '../shared/model'
+import { services, uid, type Entry } from '../shared/model'
+import { figmaFileKey } from '../shared/figma'
 import type { Resource, ResourcePage, Service } from '../shared/resources'
-import { api, message, save, session } from './data'
+import { api, Problem, message, save, session } from './data'
 import { Button, Search, Input } from './ui'
 
 export const providerIcons = {
@@ -39,7 +39,6 @@ export function ResourcePicker({
   service?: Service
 }) {
   const [figmaLink, setFigmaLink] = useState('')
-  const [figmaFolder, setFigmaFolder] = useState<Resource>()
   const [rows, set] = useState<Resource[]>([]),
     [filter, search] = useState(''),
     [next, page] = useState<string>(),
@@ -48,7 +47,9 @@ export function ResourcePicker({
     [busy, loading] = useState(false),
     [saving, saveRow] = useState('')
   const generation = useRef(0),
-    savingRef = useRef(false)
+    savingRef = useRef(false),
+    selectionRequest = useRef<AbortController | undefined>(undefined)
+  useEffect(() => () => selectionRequest.current?.abort(), [])
   const connected = service && session.connections.includes(service)
   useEffect(() => {
     const order = ++generation.current
@@ -66,10 +67,10 @@ export function ResourcePicker({
     api<ResourcePage>(
       'resources/' +
         service +
-        (figmaFolder || more
+        (service === 'figma' || more
           ? '?' +
             new URLSearchParams({
-              ...(figmaFolder ? { folder: figmaFolder.target.split('/').at(-1)! } : {}),
+              ...(service === 'figma' ? { view: 'works' } : {}),
               ...(more ? { cursor: more } : {}),
             }).toString()
           : ''),
@@ -95,47 +96,67 @@ export function ResourcePicker({
         if (order === generation.current) loading(false)
       })
     return () => controller.abort()
-  }, [service, more, connected, figmaFolder, session.generation, session.workspace, session.user])
+  }, [service, more, connected, session.generation, session.workspace, session.user])
   const alreadyAdded = (row: Resource) =>
     existing.some(
       (i) =>
         i.provider === service &&
         (i.target === row.target ||
           (service === 'figma' &&
-            i.target &&
-            !i.target.includes('/files/project/') &&
-            new URL(i.target).pathname.split('/')[2] === new URL(row.target).pathname.split('/')[2])),
+            !!figmaFileKey(row.target) &&
+            figmaFileKey(i.target) === figmaFileKey(row.target))),
     )
   async function add(row: Resource) {
-    if (
-      !service ||
-      (service === 'figma' && row.target.includes('/files/project/')) ||
-      savingRef.current ||
-      alreadyAdded(row)
-    )
+    if (!service || savingRef.current) return
+    if (alreadyAdded(row)) {
+      if (service === 'figma') show('この作品は追加済みです。')
       return
+    }
+    const fileKey = service === 'figma' ? figmaFileKey(row.target) : undefined
+    if (service === 'figma' && !fileKey) {
+      show('Figmaの作品URLを確認してください。')
+      return
+    }
+    const controller = new AbortController()
+    selectionRequest.current = controller
     savingRef.current = true
     saveRow(row.target)
     show('')
     try {
+      // Verify current access and use the file's actual name, for URL entry and
+      // listed works alike. Project folders are never saved by this picker.
+      const selected = fileKey
+        ? await api<Resource>('figma-picker/file/' + encodeURIComponent(fileKey), {
+            signal: controller.signal,
+          })
+        : row
+      if (controller.signal.aborted) return
+      if (fileKey && figmaFileKey(selected.target) !== fileKey)
+        throw new Problem('作品の識別情報が一致しません。')
+      if (alreadyAdded(selected)) return
       const [i] = await save({
         id: uid(),
         kind: 'connection',
         project: project.id,
         provider: service,
-        name: row.name,
-        target: row.target,
+        name: selected.name,
+        target: selected.target,
       })
       location.hash = base + '?select=' + i.id
     } catch (e) {
-      show(message(e))
+      if (!controller.signal.aborted) show(message(e))
     } finally {
+      if (selectionRequest.current === controller) selectionRequest.current = undefined
       savingRef.current = false
-      saveRow('')
+      if (!controller.signal.aborted) saveRow('')
     }
   }
-  const matches = rows.filter((row) =>
-    (row.name + ' ' + row.target).toLowerCase().includes(filter.toLowerCase()),
+  const matches = rows.filter(
+    (row) =>
+      (row.name + ' ' + row.target + (service === 'figma' ? ' ' + (row.detail || '') : ''))
+        .toLowerCase()
+        .includes(filter.toLowerCase()) &&
+      (service !== 'figma' || !!figmaFileKey(row.target)),
   )
   return (
     <section className="resource-editor">
@@ -146,7 +167,7 @@ export function ResourcePicker({
       >
         <CaretLeft />
       </a>
-      <h2>{service ? services[service] : '連携先を追加'}</h2>
+      <h2>{service === 'figma' ? 'Figmaの作品' : service ? services[service] : '連携先を追加'}</h2>
       {!service ? (
         <div className="resource-list">
           {(Object.keys(services) as Service[]).map((key) => {
@@ -172,60 +193,11 @@ export function ResourcePicker({
         </div>
       ) : (
         <>
-          {service === 'figma' && (
-            <form
-              className="flex gap-2 items-center"
-              onSubmit={(e) => {
-                e.preventDefault()
-                const target = figmaLink.trim()
-                if (
-                  !validService('figma', target) ||
-                  !/^https:\/\/(www\.)?figma\.com\/(file|design|board|proto)\//.test(target)
-                ) {
-                  show('FigmaのファイルURLを確認してください。')
-                  return
-                }
-                const url = new URL(target)
-                let name = url.pathname.split('/')[3] || 'Figmaファイル'
-                try {
-                  name = decodeURIComponent(name)
-                } catch {}
-                name = name.slice(0, 255)
-                void add({
-                  name,
-                  target: url.origin + '/' + url.pathname.split('/').slice(1, 4).join('/'),
-                })
-              }}
-            >
-              <Input
-                aria-label="FigmaファイルURL"
-                placeholder="FigmaファイルURL"
-                type="url"
-                value={figmaLink}
-                onChange={(e) => setFigmaLink(e.target.value)}
-                required
-              />
-              <Button type="submit" disabled={!!saving} variant="secondary">
-                追加
-              </Button>
-            </form>
-          )}
-          {service === 'figma' && figmaFolder && (
-            <div className="tools">
-              <Button
-                variant="ghost"
-                onClick={() => {
-                  setFigmaFolder(undefined)
-                  loadMore('')
-                  search('')
-                }}
-              >
-                <CaretLeft />
-                {figmaFolder.name}
-              </Button>
-            </div>
-          )}
-          <Search label="連携先を絞り込む" value={filter} change={search} />
+          <Search
+            label={service === 'figma' ? '作品を絞り込む' : '連携先を絞り込む'}
+            value={filter}
+            change={search}
+          />
           {service === 'drive' && session.storage !== 'gas' && <DrivePicker add={add} />}
           {service === 'drive' && (
             <p className="resource-hint">
@@ -236,29 +208,21 @@ export function ResourcePicker({
           )}
           <ul className="resource-list">
             {matches.map((row) => {
-              const folder = service === 'figma' && row.target.includes('/files/project/')
-              const used = !folder && alreadyAdded(row)
+              const used = alreadyAdded(row)
               return (
                 <li key={row.target}>
                   <button
                     className="resource-choice"
                     type="button"
                     disabled={!!saving || used}
-                    onClick={() => {
-                      if (folder) {
-                        setFigmaFolder(row)
-                        loadMore('')
-                        search('')
-                      } else void add(row)
-                    }}
-                    aria-label={row.name + (folder ? 'を開く' : used ? '（追加済み）' : 'を追加')}
+                    onClick={() => void add(row)}
+                    aria-label={row.name + (used ? '（追加済み）' : 'を追加')}
                   >
-                    {folder && <Folder />}
                     <span>
                       <strong>{row.name}</strong>
                       {row.detail && <small>{row.detail}</small>}
                     </span>
-                    {folder ? <CaretRight /> : used ? <Check /> : <Plus />}
+                    {used ? <Check /> : <Plus />}
                   </button>
                 </li>
               )
@@ -267,12 +231,53 @@ export function ResourcePicker({
           {busy && <p role="status">連携先を読み込み中</p>}
           {error && <p role="alert">{error}</p>}
           {!busy && !error && !matches.length && (
-            <p>{filter ? '一致する連携先はありません。' : '追加できる連携先はありません。'}</p>
+            <p>
+              {service === 'figma'
+                ? filter
+                  ? '表示中の一覧に一致する作品はありません。'
+                  : next
+                    ? 'この範囲に作品はありません。'
+                    : '追加できる作品はありません。'
+                : filter
+                  ? '一致する連携先はありません。'
+                  : '追加できる連携先はありません。'}
+            </p>
           )}
           {next && (
             <Button variant="secondary" disabled={busy} onClick={() => loadMore(next)}>
-              次の候補を表示
+              {service === 'figma' ? '次の作品を表示' : '次の候補を表示'}
             </Button>
+          )}
+          {service === 'figma' && (
+            <details className="mt-4">
+              <summary className="cursor-pointer">作品URLで追加</summary>
+              <form
+                className="mt-3 flex flex-wrap items-end gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  const target = figmaLink.trim()
+                  if (!figmaFileKey(target)) {
+                    show('Figmaの作品URLを確認してください。')
+                    return
+                  }
+                  void add({ name: '', target })
+                }}
+              >
+                <label className="min-w-0 flex-1">
+                  <span className="mb-2 block">Figmaの作品URL</span>
+                  <Input
+                    aria-label="Figmaの作品URL"
+                    type="url"
+                    value={figmaLink}
+                    onChange={(e) => setFigmaLink(e.target.value)}
+                    required
+                  />
+                </label>
+                <Button type="submit" disabled={!!saving} variant="secondary">
+                  追加
+                </Button>
+              </form>
+            </details>
           )}
           {error && (
             <a href={settingsURL(service)} className="underline">
