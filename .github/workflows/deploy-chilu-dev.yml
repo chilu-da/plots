@@ -1,397 +1,55 @@
-name: Deploy to chilu.dev
-on:
-  workflow_dispatch:
-    inputs:
-      operation:
-        description: 'Read-only by default; migrate, private bootstrap and publish are separate operations'
-        required: true
-        default: preflight
-        type: choice
-        options: [preflight, migrate, bootstrap, publish]
-      account_id:
-        description: 'Cloudflare account ID that owns chilu.dev'
-        required: true
-        type: string
-      storage_id:
-        description: 'ID of the already provisioned storage in that account'
-        required: true
-        type: string
-      workspace_id:
-        description: 'Workspace ID already configured for the destination'
-        required: true
-        type: string
-permissions:
-  contents: read
-concurrency:
-  group: plot-chilu-dev
-  cancel-in-progress: false
+name: Verify new D1 Worker identities (read only)
+on: workflow_dispatch
+permissions: {}
 jobs:
-  deploy:
-    if: github.ref == 'refs/heads/main'
+  inspect:
+    if: github.repository == 'chilu-da/plots' && github.ref == 'refs/heads/diagnose/d1-identities-20261227'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 3
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - uses: pnpm/action-setup@v4
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck && pnpm test && pnpm build
-      - name: Regression-test migration guards (mock API only)
-        run: node --test tests/chilu-deploy-workflow.test.mjs
-      - name: Verify the destination account, storage, and domain
+      - name: Verify Plot and Tier identities and routes; no writes or application data
+        shell: bash
         env:
-          DESTINATION_ACCOUNT_ID: ${{ inputs.account_id }}
-          EXPECTED_D1_NAME: ${{ vars.CHILU_VERIFIED_STORAGE_NAME }}
-          EXPECTED_ACCOUNT_ID: ${{ vars.CHILU_VERIFIED_ACCOUNT_ID }}
-          EXPECTED_STORAGE_ID: ${{ vars.CHILU_VERIFIED_STORAGE_ID }}
-          EXPECTED_WORKER_ID: ${{ vars.CHILU_VERIFIED_WORKER_ID }}
-          EXPECTED_WORKSPACE_ID: ${{ vars.CHILU_VERIFIED_WORKSPACE_ID }}
-          RELEASE_OPERATION: ${{ inputs.operation }}
-          DESTINATION_STORAGE_ID: ${{ inputs.storage_id }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CHILU_DEPLOY_TOKEN }}
-          PLOT_WORKSPACE_ID: ${{ inputs.workspace_id }}
-          EXPECTED_GITHUB_LOGIN_CLIENT_ID_SHA256: ${{ vars.CHILU_VERIFIED_GITHUB_LOGIN_CLIENT_ID_SHA256 }}
-          EXPECTED_GITHUB_OWNER_ID_SHA256: ${{ vars.CHILU_VERIFIED_GITHUB_OWNER_ID_SHA256 }}
-          EXPECTED_FIREBASE_API_KEY_SHA256: ${{ vars.CHILU_VERIFIED_FIREBASE_API_KEY_SHA256 }}
-          EXPECTED_FIREBASE_PROJECT_ID_SHA256: ${{ vars.CHILU_VERIFIED_FIREBASE_PROJECT_ID_SHA256 }}
-          EXPECTED_FIREBASE_APP_ID_SHA256: ${{ vars.CHILU_VERIFIED_FIREBASE_APP_ID_SHA256 }}
+          TOKEN: ${{ secrets.CHILU_DEPLOY_TOKEN }}
+          ACCOUNT: ${{ vars.CHILU_VERIFIED_ACCOUNT_ID }}
+          PLOT_DB: ${{ vars.CHILU_VERIFIED_STORAGE_ID }}
         run: |
-          cat > "$RUNNER_TEMP/chilu-preflight.mjs" <<'CHILU_PREFLIGHT'
-          import { writeFileSync, readdirSync } from 'node:fs';
-          import { createHash } from 'node:crypto';
-          const account = process.env.DESTINATION_ACCOUNT_ID;
-          const storage = process.env.DESTINATION_STORAGE_ID;
-          const token = process.env.CLOUDFLARE_API_TOKEN;
-          if (!account || account !== process.env.EXPECTED_ACCOUNT_ID || !storage || storage !== process.env.EXPECTED_STORAGE_ID) throw new Error('Account and database ID must match the independently verified values pinned in this repository');
-          if (!token) throw new Error('Missing CHILU_DEPLOY_TOKEN repository secret');
-          if (!/^[0-9a-f]{32}$/.test(account ?? '') || account === 'e8e79c1a939bb7254e5f5f210626ddef') throw new Error('Provide the new Cloudflare account ID, not the legacy account');
-          if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(storage ?? '') || storage === 'aabb1afb-b9c9-4f17-8d5c-19848d0c87d2' || !/[1-9a-f]/.test(storage)) throw new Error('Provide the existing destination storage ID, not the legacy storage');
-          const request = async (path, init = {}, listing = 'none') => {
-            const response = await fetch('https://api.cloudflare.com/client/v4' + path, { ...init, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token } });
-            const data = await response.json().catch(() => null);
-            // Only these two Workers GET list endpoints have the alternate envelope verified in production.
-            const resourcePath = path.split('?')[0];
-            const listBase = '/accounts/' + account + '/workers/';
-            const workersList = listing === 'paged' && (init.method === undefined || init.method === 'GET') &&
-              (resourcePath === listBase + 'domains' || resourcePath === listBase + 'workers');
-            const nullEnvelope = workersList && data?.errors === null && data?.messages === null;
-            const clean = Array.isArray(data?.errors) && data.errors.length === 0;
-            if (response.ok !== true || data?.success !== true || !(clean || nullEnvelope) || !Object.hasOwn(data, 'result')) throw new Error('Cloudflare preflight failed (HTTP ' + response.status + ') at ' + path);
-            if (listing !== 'none' && !Array.isArray(data.result)) throw new Error('Unexpected list result at ' + path);
-            // Page-number metadata is required for paginated endpoints. Routes are documented as unpaginated.
-            const i = data.result_info;
-            if (nullEnvelope) {
-              const allowed = new Set(['page','count','total_count','per_page','total_pages']);
-              if (!i || typeof i !== 'object' || Array.isArray(i) || Object.keys(i).some(k => !allowed.has(k)))
-                throw new Error('Unexpected Workers pagination metadata at ' + path);
-            }
-            if (listing === 'paged' || i !== undefined) {
-              const n = data.result?.length;
-              if (!Array.isArray(data.result) || !i || i.page !== 1 || i.count !== n || i.total_count !== n ||
-                !Number.isSafeInteger(i.per_page) || (i.per_page < Math.max(n, 1) && !(nullEnvelope && resourcePath === listBase + 'domains' && n === 0 && i.per_page === 0)) ||
-                !(i.total_pages === 1 || (n === 0 && i.total_pages === 0) || (nullEnvelope && !Object.hasOwn(i, 'total_pages'))) ||
-                (i.next_cursor !== undefined && i.next_cursor !== null && i.next_cursor !== '') ||
-                (i.cursors !== undefined && i.cursors !== null) ||
-                (i.cursor !== undefined && i.cursor !== null && i.cursor !== '') ||
-                (i.prev_cursor !== undefined && i.prev_cursor !== null && i.prev_cursor !== ''))
-                throw new Error('Incomplete or ambiguous preflight listing: ' + path);
-            }
-            return data.result;
+          node --input-type=module <<'CHECK'
+          import {createHash} from 'node:crypto';
+          const {ACCOUNT:a,PLOT_DB:db,TOKEN:t}=process.env;
+          if(a!=='7f8c51064926b430c21ea0198dd7782b'||db!=='f68b22ee-6e6c-4b46-9fd3-6ed3d4b7b1af'||!t) throw Error('Destination mismatch');
+          const zone='acf425b3fd4eca77ab7871dc6b473ad7', base='/accounts/'+a+'/workers/';
+          const targets=['plot','tier-table'];
+          const expectedHash='2c730f95bac5cff5de274c7f571f0020d4bd9174dafe145e359f293f4b196a94';
+          const names=new Set([base+'workers?page=1&per_page=100',...targets.flatMap(n=>[
+            base+'workers/'+n,base+'domains?hostname='+n+'.chilu.dev',base+'domains?service='+n
+          ])]);
+          const read=async path=>{
+            if(!names.has(path)) throw Error('Unexpected GET path');
+            const r=await fetch('https://api.cloudflare.com/client/v4'+path,{method:'GET',redirect:'error',headers:{Authorization:'Bearer '+t,Accept:'application/json'}});
+            const j=await r.json();
+            if(!r.ok||j?.success!==true||!(Array.isArray(j.errors)&&j.errors.length===0||j.errors===null&&j.messages===null)||!Object.hasOwn(j,'result')) throw Error('Unexpected GET envelope');
+            return j;
           };
-          const paged = path => request(path, {}, 'paged');
-          const zones = await paged('/zones?name=chilu.dev&account.id=' + account + '&page=1&per_page=50');
-          if (!Array.isArray(zones) || zones.length !== 1 || zones[0].name !== 'chilu.dev' || zones[0].status !== 'active' || zones[0].account?.id !== account || !/^[0-9a-f]{32}$/.test(zones[0].id)) throw new Error('The destination account must own exactly one active chilu.dev zone');
-          const resource = await request('/accounts/' + account + '/d1/database/' + storage);
-          const expectedName = process.env.EXPECTED_D1_NAME;
-          if (!expectedName || expectedName !== expectedName.trim() || resource?.uuid !== storage || resource.name !== expectedName) throw new Error('Set the repository-specific CHILU_VERIFIED_STORAGE_NAME to the independently verified database name; ID and name must both match');
-          const zoneId = zones[0].id, host = 'plot.chilu.dev', worker = 'plot';
-          const domainRoot = '/accounts/' + account + '/workers/domains?';
-          const domains = await paged(domainRoot + 'hostname=' + host);
-          const serviceDomains = await paged(domainRoot + 'service=' + worker);
-          const validDomain = d => typeof d?.id === 'string' && d.id.length > 0 && d.hostname === host &&
-            d.zone_id === zoneId && d.zone_name === 'chilu.dev' && d.service === worker &&
-            d.environment === 'production' && d.enabled === true && d.previews_enabled === false;
-          if (domains.length !== serviceDomains.length || domains.length > 1 ||
-            domains.some(d => !validDomain(d)) || serviceDomains.some(d => !validDomain(d)) ||
-            domains.some(d => !serviceDomains.some(s => s.id === d.id)))
-            throw new Error('Custom domain ownership, service aliases, or previews are ambiguous; refusing changes');
-          
-          const operation = process.env.RELEASE_OPERATION;
-          if (!['preflight','migrate','bootstrap','publish'].includes(operation)) throw new Error('Unknown release operation');
-          const bootstrap = operation === 'bootstrap';
-          const phase = process.env.BOOTSTRAP_PHASE ?? '';
-          const reserved = process.env.BOOTSTRAP_CREATED_ID ?? '';
-          if ((!bootstrap && (phase || reserved)) || (bootstrap && !['','reserve','verify-empty','verify-deployed'].includes(phase)) ||
-              (['verify-empty','verify-deployed'].includes(phase) ? !/^[0-9a-f]{32}$/.test(reserved) : reserved !== ''))
-            throw new Error('Unexpected private bootstrap state');
-          const workerPrefix = '/accounts/' + account + '/workers/';
-          const workers = await paged(workerPrefix + 'workers?page=1&per_page=100');
-          if (workers.some(w => typeof w?.id !== 'string' || !w.id || typeof w.name !== 'string' || !w.name))
-            throw new Error('Malformed Worker inventory');
-          if (new Set(workers.map(w => w.id)).size !== workers.length || new Set(workers.map(w => w.name)).size !== workers.length) throw new Error('Ambiguous Worker inventory');
-          const names = workers.filter(w => w.name === worker);
-          const expectedWorker = process.env.EXPECTED_WORKER_ID;
-          if (!expectedWorker || !/^(NEW|[0-9a-f]{32})$/.test(expectedWorker)) throw new Error('Pin CHILU_VERIFIED_WORKER_ID to the confirmed immutable worker ID, or NEW if independently verified absent');
-          if (bootstrap && (expectedWorker !== 'NEW' || domains.length !== 0))
-            throw new Error('Private bootstrap requires an independently verified NEW Worker and no domains');
-          if (operation === 'publish' && (expectedWorker === 'NEW' || domains.length !== 0))
-            throw new Error('Public release requires the independently pinned private Worker with no existing custom domain');
-          const privateCheck = bootstrap && ['verify-empty','verify-deployed'].includes(phase);
-          if (expectedWorker === 'NEW' && !privateCheck) {
-            if (names.length !== 0 || domains.length !== 0) throw new Error('Worker expected absent, but the name or hostname is already in use');
-          } else {
-            if (names.length !== 1 || names[0].id !== (privateCheck ? reserved : expectedWorker)) throw new Error('The existing Worker identity does not match the independently verified ID');
-            const existing = names[0];
-            // A Worker serving other integrations cannot safely be overwritten by this deployment.
-            const refs = existing.references;
-            if (!refs || !Array.isArray(refs.domains) || refs.domains.length !== domains.length ||
-                refs.domains.some(d => !domains.some(s => s.id === d.id && s.hostname === d.hostname && s.zone_id === d.zone_id)) ||
-                ['dispatch_namespace_outbounds','durable_objects','queues','workers'].some(k => !Array.isArray(refs[k]) || refs[k].length))
-              throw new Error('Existing Worker dependencies/aliases are not proven safe');
-            if ((privateCheck || operation === 'publish') && (existing.subdomain?.enabled !== false || existing.subdomain.previews_enabled !== false))
-              throw new Error('Private Worker must have both subdomain and previews disabled');
-            if (phase === 'verify-empty') {
-              if (existing.deployed_on !== null) throw new Error('Reserved Worker already has or cannot prove absence of a deployment');
-            } else {
-              if (phase === 'verify-deployed' && (typeof existing.deployed_on !== 'string' || !Number.isFinite(Date.parse(existing.deployed_on))))
-                throw new Error('Cannot prove deployment of the reserved Worker');
-              const settings = await request(workerPrefix + 'scripts/' + worker + '/settings');
-              if (!Array.isArray(settings?.bindings) || settings.bindings.some(b => typeof b?.name !== 'string' || !b.name || typeof b.type !== 'string') ||
-                  new Set(settings.bindings.map(b => b.name)).size !== settings.bindings.length)
-                throw new Error('Cannot verify existing Worker bindings');
-              const db = settings.bindings.filter(b => b.type === 'd1');
-              if (db.length !== 1 || db[0].name !== 'DB' || (db[0].database_id ?? db[0].id) !== storage ||
-                  (db[0].database_id !== undefined && db[0].id !== undefined && db[0].id !== db[0].database_id) ||
-                  settings.bindings.some(b => b.type !== 'd1' && !['plain_text','secret_text','json'].includes(b.type) && !(b.type === 'assets' && b.name === 'ASSETS')) ||
-                  settings.bindings.some(b => b.name === 'ASSETS' && b.type !== 'assets'))
-                throw new Error('Existing Worker has an unverified or conflicting binding');
-              if (operation === 'publish') {
-                if (typeof existing.deployed_on !== 'string' || !Number.isFinite(Date.parse(existing.deployed_on)))
-                  throw new Error('Publish requires a verified private bootstrap deployment');
-                const auth = new Map(settings.bindings.map(b => [b.name,b]));
-                const allowed = new Set(['DB','ASSETS','SITE_ORIGIN','WORKSPACE','PUBLIC_SIGNUP','GITHUB_LOGIN_CLIENT_SECRET',
-                  'GITHUB_LOGIN_CLIENT_ID','GITHUB_OWNER_ID','FIREBASE_API_KEY','FIREBASE_PROJECT_ID','FIREBASE_APP_ID']);
-                if ([...auth.keys()].some(name => !allowed.has(name)) || auth.get('ASSETS')?.type !== 'assets')
-                  throw new Error('Unexpected or unreviewed Worker bindings; no service credentials or alternate auth may be migrated');
-                const plain = name => {
-                  const b = auth.get(name);
-                  if (b?.type !== 'plain_text' || typeof b.text !== 'string' || !b.text || b.text !== b.text.trim())
-                    throw new Error('Missing or invalid public authentication binding: ' + name);
-                  return b.text;
-                };
-                if (auth.get('GITHUB_LOGIN_CLIENT_SECRET')?.type !== 'secret_text')
-                  throw new Error('Required GitHub OAuth secret binding not configured');
-                if (plain('SITE_ORIGIN') !== 'https://plot.chilu.dev' || plain('WORKSPACE') !== 'projects' ||
-                    plain('WORKSPACE') !== process.env.EXPECTED_WORKSPACE_ID || plain('PUBLIC_SIGNUP') !== 'yes')
-                  throw new Error('Private Worker origin, workspace or signup differs from the verified destination');
-                for (const name of ['GITHUB_LOGIN_CLIENT_ID','GITHUB_OWNER_ID','FIREBASE_API_KEY','FIREBASE_PROJECT_ID','FIREBASE_APP_ID']) {
-                  const text = plain(name);
-                  const pin = process.env['EXPECTED_' + name + '_SHA256'];
-                  if (!/^[0-9a-f]{64}$/.test(pin ?? '') || createHash('sha256').update(text,'utf8').digest('hex') !== pin)
-                    throw new Error('Missing or mismatching independently verified public configuration pin: ' + name);
-                  if (name === 'GITHUB_OWNER_ID' && text !== '236574629')
-                    throw new Error('Unexpected GitHub owner identity');
-                  if (name === 'FIREBASE_PROJECT_ID' && text !== 'plot-518705')
-                    throw new Error('Unexpected Firebase project identity');
-                }
-              }
-              const subdomain = await request(workerPrefix + 'scripts/' + worker + '/subdomain');
-              if (subdomain?.enabled !== false || subdomain.previews_enabled !== false)
-                throw new Error('Existing Worker has active or unverified workers.dev routes/previews');
-            }
-          }
-          if (expectedWorker !== 'NEW' || bootstrap) {
-            // Inspect access-visible zone list and refuse ambiguous account-wide ordinary-route ownership.
-            const accountZones = await paged('/zones?account.id=' + account + '&page=1&per_page=50');
-            if (accountZones.length !== 1 || accountZones[0]?.id !== zoneId || accountZones[0]?.account?.id !== account)
-              throw new Error('Additional or ambiguous zones may have normal routes to this Worker; manual review required');
-          }
-          const dns = await paged('/zones/' + zoneId + '/dns_records?name.exact=' + host + '&per_page=100');
-          if (!Array.isArray(dns) || dns.length !== 0) throw new Error('An explicit DNS record exists. Stop for human DNS and custom-domain ownership review; never replace it automatically');
-          if (!domains.length) {
-            const wildcard = await paged('/zones/' + zoneId + '/dns_records?name.exact=' + encodeURIComponent('*.chilu.dev') + '&per_page=100');
-            if (!Array.isArray(wildcard) || wildcard.length) throw new Error('New hostname could shadow existing wildcard DNS; manual review required');
-          }
-          const routes = await request('/zones/' + zoneId + '/workers/routes', {}, 'unpaged');
-          if (!Array.isArray(routes)) throw new Error('Cannot verify existing Worker routes');
-          for (const route of routes) {
-            if (typeof route?.pattern !== 'string' || !route.pattern || (route.script != null && typeof route.script !== 'string')) throw new Error('Unexpected Worker route format');
-            const h = route.pattern.replace(/^https?:\/\//i, '').split('/')[0].toLowerCase();
-            if (!h || !/^(?:\*|(?:\*\.?)?[a-z0-9.-]+)$/.test(h) || h.includes('..')) throw new Error('Unrecognized Worker route hostname pattern');
-            if (route.script === worker || h === host || (h.startsWith('*') && host.endsWith(h.slice(1))) || (h.includes('*') && !h.startsWith('*'))) throw new Error('An existing Worker route may intercept this host; manual review required');
-          }
-          const workspace = process.env.PLOT_WORKSPACE_ID;
-          if (!workspace || workspace !== process.env.EXPECTED_WORKSPACE_ID || !/^[A-Za-z0-9_-]{1,80}$/.test(workspace)) throw new Error('Workspace ID must match the independently verified CHILU_VERIFIED_WORKSPACE_ID');
-          if (operation === 'publish' || bootstrap) {
-            const sql = async (query, params = []) => {
-              const result = await request('/accounts/' + account + '/d1/database/' + storage + '/query', {method: 'POST', body: JSON.stringify({sql: query, params})});
-              if (!Array.isArray(result) || result.length !== 1 || result[0].success !== true || !Array.isArray(result[0].results)) throw new Error('D1 read-only readiness check failed');
-              return result[0].results;
-            };
-            const files = readdirSync('migrations').filter(n => n.endsWith('.sql'));
-            const applied = (await sql('SELECT name FROM d1_migrations')).map(r => r.name);
-            if (!files.length || new Set(applied).size !== applied.length || files.length !== applied.length || files.some(n => !applied.includes(n))) throw new Error('Unapplied schema migrations: run the separate migrate operation before publishing');
-            if (!(await sql('SELECT id FROM workspaces WHERE id = ?', [workspace])).some(r => r.id === workspace)) throw new Error('Destination workspace is missing');
-          }
-          const config = {"name":"plot","main":"server/worker.ts","compatibility_date":"2026-08-01","workers_dev":false,"preview_urls":false,"assets":{"directory":"dist","binding":"ASSETS","run_worker_first":true}};
-          config.account_id = account;
-          config.routes = bootstrap ? [] : [{ pattern: 'plot.chilu.dev', custom_domain: true }];
-          config.d1_databases = [{ binding: 'DB', database_name: resource.name, database_id: storage, migrations_dir: 'migrations' }];
-          config.vars = { SITE_ORIGIN: 'https://plot.chilu.dev', WORKSPACE: workspace };
-          if (bootstrap && phase === 'reserve') {
-            // POST creates a new Worker identity; unlike script PUT it is not an upsert.
-            // A collision or an ambiguous response ends the run. Never retry automatically.
-            if (!process.env.RUNNER_TEMP) throw new Error('Missing private bootstrap temporary directory');
-            const created = await request(workerPrefix + 'workers', {
-              method:'POST', body:JSON.stringify({name:worker, logpush:false, observability:{enabled:false},
-                tags:[],tail_consumers:[],subdomain:{enabled:false,previews_enabled:false}})
-            });
-            if (created?.name !== worker || !/^[0-9a-f]{32}$/.test(created.id ?? '') ||
-                created.deployed_on !== null || created.subdomain?.enabled !== false || created.subdomain.previews_enabled !== false)
-              throw new Error('Worker create response does not prove a private empty identity; manual review required');
-            writeFileSync(process.env.RUNNER_TEMP + '/plot-bootstrap-id', created.id, {mode:0o600,flag:'wx'});
-          }
-          writeFileSync('wrangler.chilu-dev.json', JSON.stringify(config, null, 2));
-          CHILU_PREFLIGHT
-          if [ "$RELEASE_OPERATION" = bootstrap ]; then
-            if ! node "$RUNNER_TEMP/chilu-preflight.mjs" > /dev/null 2>&1; then echo 'Private bootstrap preflight failed; no Worker was created' >&2; exit 1; fi
-          else
-            node "$RUNNER_TEMP/chilu-preflight.mjs"
-          fi
-      - name: Validate Worker bundle
-        env:
-          RELEASE_OPERATION: ${{ inputs.operation }}
-        run: |
-          if [ "$RELEASE_OPERATION" = bootstrap ]; then
-            if ! pnpm exec wrangler deploy --config wrangler.chilu-dev.json --dry-run > /dev/null 2>&1; then echo 'Private bundle dry run failed' >&2; exit 1; fi
-          else
-            pnpm exec wrangler deploy --config wrangler.chilu-dev.json --dry-run
-          fi
-      # Before running migrate, confirm the repository-specific DB name and review SQL changes.
-      - name: Record recovery bookmark, then migrate only the verified database
-        if: inputs.operation == 'migrate'
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CHILU_DEPLOY_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ inputs.account_id }}
-          DESTINATION_ACCOUNT_ID: ${{ inputs.account_id }}
-          EXPECTED_D1_NAME: ${{ vars.CHILU_VERIFIED_STORAGE_NAME }}
-          EXPECTED_ACCOUNT_ID: ${{ vars.CHILU_VERIFIED_ACCOUNT_ID }}
-          EXPECTED_STORAGE_ID: ${{ vars.CHILU_VERIFIED_STORAGE_ID }}
-          EXPECTED_WORKER_ID: ${{ vars.CHILU_VERIFIED_WORKER_ID }}
-          RELEASE_OPERATION: ${{ inputs.operation }}
-          DESTINATION_STORAGE_ID: ${{ inputs.storage_id }}
-          EXPECTED_WORKSPACE_ID: ${{ vars.CHILU_VERIFIED_WORKSPACE_ID }}
-          PLOT_WORKSPACE_ID: ${{ inputs.workspace_id }}
-          WRANGLER_SEND_METRICS: 'false'
-        run: |
-          node "$RUNNER_TEMP/chilu-preflight.mjs"
-          pnpm exec wrangler d1 time-travel info DB --config wrangler.chilu-dev.json --json > "$RUNNER_TEMP/d1-bookmark.json"
-          node -e "const b=JSON.parse(require('fs').readFileSync(process.env.RUNNER_TEMP+'/d1-bookmark.json'));if(typeof b.bookmark!=='string'||!/^[a-f0-9-]+$/i.test(b.bookmark))throw Error('Missing recovery bookmark');require('fs').appendFileSync(process.env.GITHUB_STEP_SUMMARY,'Pre-migration D1 bookmark: '+b.bookmark+'\\n')"
-          node "$RUNNER_TEMP/chilu-preflight.mjs"
-          pnpm exec wrangler d1 migrations apply DB --remote --config wrangler.chilu-dev.json
-          pnpm exec wrangler d1 execute DB --remote --config wrangler.chilu-dev.json --command "INSERT OR IGNORE INTO workspaces (id,name) VALUES ('$PLOT_WORKSPACE_ID','Plot')"
-      - name: Bootstrap private Worker identity and code
-        if: inputs.operation == 'bootstrap'
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CHILU_DEPLOY_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ inputs.account_id }}
-          DESTINATION_ACCOUNT_ID: ${{ inputs.account_id }}
-          EXPECTED_D1_NAME: ${{ vars.CHILU_VERIFIED_STORAGE_NAME }}
-          EXPECTED_ACCOUNT_ID: ${{ vars.CHILU_VERIFIED_ACCOUNT_ID }}
-          EXPECTED_STORAGE_ID: ${{ vars.CHILU_VERIFIED_STORAGE_ID }}
-          EXPECTED_WORKER_ID: ${{ vars.CHILU_VERIFIED_WORKER_ID }}
-          RELEASE_OPERATION: ${{ inputs.operation }}
-          DESTINATION_STORAGE_ID: ${{ inputs.storage_id }}
-          EXPECTED_WORKSPACE_ID: ${{ vars.CHILU_VERIFIED_WORKSPACE_ID }}
-          PLOT_WORKSPACE_ID: ${{ inputs.workspace_id }}
-          WRANGLER_SEND_METRICS: 'false'
-        run: |
-          # The earlier local dry run succeeded. All cloud resource checks are repeated before creating anything.
-          if ! BOOTSTRAP_PHASE=reserve node "$RUNNER_TEMP/chilu-preflight.mjs" > /dev/null 2>&1; then echo 'Private Worker reservation did not complete; inspect the destination before any retry' >&2; exit 1; fi
-          # ID is local to this runner, obtained from create-only POST, never from workflow dispatch.
-          export BOOTSTRAP_CREATED_ID="$(cat "$RUNNER_TEMP/plot-bootstrap-id")"
-          # Record only an ID fingerprint so a later independent operator can identify the reserved Worker.
-          node -e "const id=process.env.BOOTSTRAP_CREATED_ID;if(!/^[0-9a-f]{32}$/.test(id))throw Error('Invalid reserved identity');require('fs').appendFileSync(process.env.GITHUB_STEP_SUMMARY,'Private Worker reserved; SHA-256 of immutable ID: '+require('crypto').createHash('sha256').update(id).digest('hex')+'\\n')"
-          if ! BOOTSTRAP_PHASE=verify-empty node "$RUNNER_TEMP/chilu-preflight.mjs" > /dev/null 2>&1; then echo 'Private Worker identity or routing checks failed; stop and review without redeploying' >&2; exit 1; fi
-          node -e "const c=require('./wrangler.chilu-dev.json');if(c.name!=='plot'||c.workers_dev!==false||c.preview_urls!==false||!Array.isArray(c.routes)||c.routes.length!==0||Object.hasOwn(c,'route'))throw Error('Private configuration required')"
-          if ! pnpm exec wrangler deploy --config wrangler.chilu-dev.json --message "private bootstrap ${GITHUB_SHA}" > /dev/null 2>&1; then echo 'Private deploy did not complete; inspect the reserved Worker before any retry' >&2; exit 1; fi
-          printf '%s\n' 'Private Wrangler deploy returned successfully; running post-deploy checks.' >> "$GITHUB_STEP_SUMMARY"
-          if ! BOOTSTRAP_PHASE=verify-deployed node "$RUNNER_TEMP/chilu-preflight.mjs" > /dev/null 2>&1; then echo 'Private deployment verification failed; stop and review manually' >&2; exit 1; fi
-          printf '%s\n' 'Private bootstrap verified, no routes and no database mutations. Re-pin the new identity independently before configuring auth or publishing.' >> "$GITHUB_STEP_SUMMARY"
-      - name: Publish Worker without modifying the database
-        if: inputs.operation == 'publish'
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CHILU_DEPLOY_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ inputs.account_id }}
-          DESTINATION_ACCOUNT_ID: ${{ inputs.account_id }}
-          EXPECTED_D1_NAME: ${{ vars.CHILU_VERIFIED_STORAGE_NAME }}
-          EXPECTED_ACCOUNT_ID: ${{ vars.CHILU_VERIFIED_ACCOUNT_ID }}
-          EXPECTED_STORAGE_ID: ${{ vars.CHILU_VERIFIED_STORAGE_ID }}
-          EXPECTED_WORKER_ID: ${{ vars.CHILU_VERIFIED_WORKER_ID }}
-          RELEASE_OPERATION: ${{ inputs.operation }}
-          DESTINATION_STORAGE_ID: ${{ inputs.storage_id }}
-          EXPECTED_WORKSPACE_ID: ${{ vars.CHILU_VERIFIED_WORKSPACE_ID }}
-          PLOT_WORKSPACE_ID: ${{ inputs.workspace_id }}
-          EXPECTED_GITHUB_LOGIN_CLIENT_ID_SHA256: ${{ vars.CHILU_VERIFIED_GITHUB_LOGIN_CLIENT_ID_SHA256 }}
-          EXPECTED_GITHUB_OWNER_ID_SHA256: ${{ vars.CHILU_VERIFIED_GITHUB_OWNER_ID_SHA256 }}
-          EXPECTED_FIREBASE_API_KEY_SHA256: ${{ vars.CHILU_VERIFIED_FIREBASE_API_KEY_SHA256 }}
-          EXPECTED_FIREBASE_PROJECT_ID_SHA256: ${{ vars.CHILU_VERIFIED_FIREBASE_PROJECT_ID_SHA256 }}
-          EXPECTED_FIREBASE_APP_ID_SHA256: ${{ vars.CHILU_VERIFIED_FIREBASE_APP_ID_SHA256 }}
-          WRANGLER_SEND_METRICS: 'false'
-        run: |
-          node "$RUNNER_TEMP/chilu-preflight.mjs"
-          pnpm exec wrangler deploy --config wrangler.chilu-dev.json --keep-vars --message "chilu.dev ${GITHUB_SHA}"
-      - name: Verify published home, build, favicon, and non-mutating access
-        if: inputs.operation == 'publish'
-        env:
-          EXPECTED_FIREBASE_API_KEY_SHA256: ${{ vars.CHILU_VERIFIED_FIREBASE_API_KEY_SHA256 }}
-          EXPECTED_FIREBASE_PROJECT_ID_SHA256: ${{ vars.CHILU_VERIFIED_FIREBASE_PROJECT_ID_SHA256 }}
-          EXPECTED_FIREBASE_APP_ID_SHA256: ${{ vars.CHILU_VERIFIED_FIREBASE_APP_ID_SHA256 }}
-        run: |
-          node --input-type=module <<'CHILU_RELEASE'
-          import {readFileSync, appendFileSync} from 'node:fs';
-          const origin = 'https://plot.chilu.dev';
-          const built = readFileSync('dist/index.html','utf8');
-          const title = h => h.match(/<title[^>]*>[\s\S]*?<\/title>/i)?.[0];
-          const attr = (tag, key) => tag.match(new RegExp('\\b' + key + '\\s*=\\s*["\\\']([^"\\\']+)["\\\']', 'i'))?.[1];
-          const relIcon = h => [...h.matchAll(/<link\b[^>]*>/gi)].map(m => m[0]).filter(t => attr(t,'rel') === 'icon').map(t => attr(t,'href'));
-          const moduleSources = h => [...h.matchAll(/<script\b[^>]*>/gi)].map(m => m[0]).filter(t => attr(t,'type') === 'module').map(t => attr(t,'src'));
-          const page = await fetch(origin + '/', {redirect:'error',cache:'no-store'});
-          if (page.ok !== true || !page.headers.get('content-type')?.includes('text/html')) throw new Error('Expected app home page status and content type');
-          const html = await page.text();
-          const icons = relIcon(built);
-          const modules = moduleSources(built);
-          if (!title(built) || title(html) !== title(built) || icons.length !== 1 || !icons[0] || relIcon(html).join() !== icons.join() ||
-              !modules.length || modules.some(src => !src) || moduleSources(html).join() !== modules.join())
-            throw new Error('The published home title, favicon link or module script differs from the build');
-          const checkAsset = async path => {
-            const url = new URL(path, origin);
-            if (url.origin !== origin || !/^(\/assets\/[A-Za-z0-9_./-]+|\/favicon\.svg)$/.test(url.pathname) ||
-                url.pathname.split('/').includes('..')) throw new Error('Unexpected build asset path');
-            const expected = readFileSync('dist' + url.pathname);
-            const response = await fetch(url.href, {redirect:'error',cache:'no-store'});
-            if (response.ok !== true || !expected.equals(Buffer.from(await response.arrayBuffer()))) throw new Error('Published asset differs from the build: ' + url.pathname);
+          const list=async(path)=>{
+            const j=await read(path),i=j.result_info,w=j.result,n=w?.length,keys=new Set(['page','count','total_count','per_page','total_pages']);
+            if(!Array.isArray(w)||!i||typeof i!=='object'||Array.isArray(i)||Object.keys(i).some(k=>!keys.has(k))||i.page!==1||i.total_count!==n||i.count!==n||
+              !Number.isSafeInteger(i.per_page)||i.per_page<Math.max(n,1)&&!(path.startsWith(base+'domains?')&&n===0&&i.per_page===0)||
+              Object.hasOwn(i,'total_pages')&&!(i.total_pages===1||!n&&i.total_pages===0))throw Error('Incomplete or ambiguous listing');
+            return w;
           };
-          for (const path of [...icons,...modules]) await checkAsset(path);
-          for (const path of ['/assets/brand/plot-tab-light-v3.png','/assets/brand/plot-favicon-v3.js']) await checkAsset(path);
-          if (!html.includes('/assets/brand/plot-favicon-v3.js')) throw new Error('Theme favicon switch script is missing');
-          const r = await fetch(origin + '/auth/status', {redirect:'error',cache:'no-store'});
-          if (r.ok !== true || !r.headers.get('content-type')?.includes('application/json'))
-            throw new Error('Destination login status is unavailable');
-          const auth = await r.json();
-          if (auth?.enabled !== true || auth.github !== true || auth.provider !== 'github' || auth.access !== false || auth.signup !== true ||
-              !auth.firebase || auth.firebase.projectId !== 'plot-518705' || auth.firebase.authDomain !== auth.firebase.projectId + '.firebaseapp.com')
-            throw new Error('Destination GitHub and Firebase login configuration requires attention before release');
-          for (const [key,pinName] of [['apiKey','FIREBASE_API_KEY'],['projectId','FIREBASE_PROJECT_ID'],['appId','FIREBASE_APP_ID']]) {
-            const value = auth.firebase[key], pin = process.env['EXPECTED_' + pinName + '_SHA256'];
-            if (typeof value !== 'string' || !value || !/^[0-9a-f]{64}$/.test(pin ?? '') ||
-                Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))).toString('hex') !== pin)
-              throw new Error('Published Firebase configuration does not match the independently verified pin');
+          const valid=v=>typeof v==='string'&&/^[0-9a-f]{32}$/.test(v)&&/[1-9a-f]/.test(v);
+          const all=await list(base+'workers?page=1&per_page=100');
+          if(all.some(w=>!valid(w?.id)||typeof w.name!=='string'||!w.name)||new Set(all.map(w=>w.id)).size!==all.length||new Set(all.map(w=>w.name.toLowerCase())).size!==all.length)throw Error('Ambiguous inventory');
+          for(const n of targets){
+            const w=all.find(w=>w.name===n), one=(await read(base+'workers/'+n)).result;
+            if(!w||!one||one.id!==w.id||one.name!==n)throw Error('Direct identity does not match inventory');
+            const idHash=createHash('sha256').update(w.id,'utf8').digest('hex');
+            if(n==='plot'&&idHash!==expectedHash)throw Error('Reserved Plot fingerprint mismatch');
+            console.log('IDENTITY '+JSON.stringify({name:n,id:w.id,idHash,source:'complete inventory + direct name read'}));
+            const host=n+'.chilu.dev',d=await list(base+'domains?hostname='+host),s=await list(base+'domains?service='+n);
+            if(n==='plot'&&(d.length!==0||s.length!==0))throw Error('Plot not private');
+            if(n==='tier-table'&&!(d.length===1&&s.length===1&&typeof d[0]?.id==='string'&&d[0].id&&s[0]?.id===d[0].id&&[d[0],s[0]].every(v=>v.hostname===host&&v.service===n&&v.zone_id===zone&&v.environment==='production')))throw Error('Ambiguous Tier routing');
+            console.log('ROUTES '+JSON.stringify({name:n,matchingHosts:d.length,serviceAliases:s.length,workerDev:typeof one.subdomain?.enabled==='boolean'?one.subdomain.enabled:null,previews:typeof one.subdomain?.previews_enabled==='boolean'?one.subdomain.previews_enabled:null}));
           }
-          const anonymous = await fetch(origin + '/api/session', {redirect:'manual',cache:'no-store'});
-          if (![401,403].includes(anonymous.status)) throw new Error('Unable to verify unauthenticated workspace access is denied');
-          appendFileSync(process.env.GITHUB_STEP_SUMMARY, 'Automated checks passed: home, title, build assets, theme favicon, auth status, anonymous API denial.\n' +
-            '**Final release NOT verified:** the owner must complete a real login at the new origin, confirm /api/session identifies the intended owner/workspace, and verify known data via read-only app operations (e.g. /api/changes). This workflow neither performs login nor handles credentials. Do not update links or mark migration complete until the owner verification passes.\n');
-          CHILU_RELEASE
+          CHECK
