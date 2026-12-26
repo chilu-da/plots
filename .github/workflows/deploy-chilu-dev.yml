@@ -52,9 +52,15 @@ jobs:
           DESTINATION_STORAGE_ID: ${{ inputs.storage_id }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CHILU_DEPLOY_TOKEN }}
           PLOT_WORKSPACE_ID: ${{ inputs.workspace_id }}
+          EXPECTED_GITHUB_LOGIN_CLIENT_ID_SHA256: ${{ vars.CHILU_VERIFIED_GITHUB_LOGIN_CLIENT_ID_SHA256 }}
+          EXPECTED_GITHUB_OWNER_ID_SHA256: ${{ vars.CHILU_VERIFIED_GITHUB_OWNER_ID_SHA256 }}
+          EXPECTED_FIREBASE_API_KEY_SHA256: ${{ vars.CHILU_VERIFIED_FIREBASE_API_KEY_SHA256 }}
+          EXPECTED_FIREBASE_PROJECT_ID_SHA256: ${{ vars.CHILU_VERIFIED_FIREBASE_PROJECT_ID_SHA256 }}
+          EXPECTED_FIREBASE_APP_ID_SHA256: ${{ vars.CHILU_VERIFIED_FIREBASE_APP_ID_SHA256 }}
         run: |
           cat > "$RUNNER_TEMP/chilu-preflight.mjs" <<'CHILU_PREFLIGHT'
           import { writeFileSync, readdirSync } from 'node:fs';
+          import { createHash } from 'node:crypto';
           const account = process.env.DESTINATION_ACCOUNT_ID;
           const storage = process.env.DESTINATION_STORAGE_ID;
           const token = process.env.CLOUDFLARE_API_TOKEN;
@@ -116,6 +122,8 @@ jobs:
           if (!expectedWorker || !/^(NEW|[0-9a-f]{32})$/.test(expectedWorker)) throw new Error('Pin CHILU_VERIFIED_WORKER_ID to the confirmed immutable worker ID, or NEW if independently verified absent');
           if (bootstrap && (expectedWorker !== 'NEW' || domains.length !== 0))
             throw new Error('Private bootstrap requires an independently verified NEW Worker and no domains');
+          if (operation === 'publish' && (expectedWorker === 'NEW' || domains.length !== 0))
+            throw new Error('Public release requires the independently pinned private Worker with no existing custom domain');
           const privateCheck = bootstrap && ['verify-empty','verify-deployed'].includes(phase);
           if (expectedWorker === 'NEW' && !privateCheck) {
             if (names.length !== 0 || domains.length !== 0) throw new Error('Worker expected absent, but the name or hostname is already in use');
@@ -128,8 +136,8 @@ jobs:
                 refs.domains.some(d => !domains.some(s => s.id === d.id && s.hostname === d.hostname && s.zone_id === d.zone_id)) ||
                 ['dispatch_namespace_outbounds','durable_objects','queues','workers'].some(k => !Array.isArray(refs[k]) || refs[k].length))
               throw new Error('Existing Worker dependencies/aliases are not proven safe');
-            if (privateCheck && (existing.subdomain?.enabled !== false || existing.subdomain.previews_enabled !== false))
-              throw new Error('Reserved Worker must have both subdomain and previews disabled');
+            if ((privateCheck || operation === 'publish') && (existing.subdomain?.enabled !== false || existing.subdomain.previews_enabled !== false))
+              throw new Error('Private Worker must have both subdomain and previews disabled');
             if (phase === 'verify-empty') {
               if (existing.deployed_on !== null) throw new Error('Reserved Worker already has or cannot prove absence of a deployment');
             } else {
@@ -145,6 +153,36 @@ jobs:
                   settings.bindings.some(b => b.type !== 'd1' && !['plain_text','secret_text','json'].includes(b.type) && !(b.type === 'assets' && b.name === 'ASSETS')) ||
                   settings.bindings.some(b => b.name === 'ASSETS' && b.type !== 'assets'))
                 throw new Error('Existing Worker has an unverified or conflicting binding');
+              if (operation === 'publish') {
+                if (typeof existing.deployed_on !== 'string' || !Number.isFinite(Date.parse(existing.deployed_on)))
+                  throw new Error('Publish requires a verified private bootstrap deployment');
+                const auth = new Map(settings.bindings.map(b => [b.name,b]));
+                const allowed = new Set(['DB','ASSETS','SITE_ORIGIN','WORKSPACE','PUBLIC_SIGNUP','GITHUB_LOGIN_CLIENT_SECRET',
+                  'GITHUB_LOGIN_CLIENT_ID','GITHUB_OWNER_ID','FIREBASE_API_KEY','FIREBASE_PROJECT_ID','FIREBASE_APP_ID']);
+                if ([...auth.keys()].some(name => !allowed.has(name)) || auth.get('ASSETS')?.type !== 'assets')
+                  throw new Error('Unexpected or unreviewed Worker bindings; no service credentials or alternate auth may be migrated');
+                const plain = name => {
+                  const b = auth.get(name);
+                  if (b?.type !== 'plain_text' || typeof b.text !== 'string' || !b.text || b.text !== b.text.trim())
+                    throw new Error('Missing or invalid public authentication binding: ' + name);
+                  return b.text;
+                };
+                if (auth.get('GITHUB_LOGIN_CLIENT_SECRET')?.type !== 'secret_text')
+                  throw new Error('Required GitHub OAuth secret binding not configured');
+                if (plain('SITE_ORIGIN') !== 'https://plot.chilu.dev' || plain('WORKSPACE') !== 'projects' ||
+                    plain('WORKSPACE') !== process.env.EXPECTED_WORKSPACE_ID || plain('PUBLIC_SIGNUP') !== 'yes')
+                  throw new Error('Private Worker origin, workspace or signup differs from the verified destination');
+                for (const name of ['GITHUB_LOGIN_CLIENT_ID','GITHUB_OWNER_ID','FIREBASE_API_KEY','FIREBASE_PROJECT_ID','FIREBASE_APP_ID']) {
+                  const text = plain(name);
+                  const pin = process.env['EXPECTED_' + name + '_SHA256'];
+                  if (!/^[0-9a-f]{64}$/.test(pin ?? '') || createHash('sha256').update(text,'utf8').digest('hex') !== pin)
+                    throw new Error('Missing or mismatching independently verified public configuration pin: ' + name);
+                  if (name === 'GITHUB_OWNER_ID' && text !== '236574629')
+                    throw new Error('Unexpected GitHub owner identity');
+                  if (name === 'FIREBASE_PROJECT_ID' && text !== 'plot-518705')
+                    throw new Error('Unexpected Firebase project identity');
+                }
+              }
               const subdomain = await request(workerPrefix + 'scripts/' + worker + '/subdomain');
               if (subdomain?.enabled !== false || subdomain.previews_enabled !== false)
                 throw new Error('Existing Worker has active or unverified workers.dev routes/previews');
@@ -282,12 +320,21 @@ jobs:
           DESTINATION_STORAGE_ID: ${{ inputs.storage_id }}
           EXPECTED_WORKSPACE_ID: ${{ vars.CHILU_VERIFIED_WORKSPACE_ID }}
           PLOT_WORKSPACE_ID: ${{ inputs.workspace_id }}
+          EXPECTED_GITHUB_LOGIN_CLIENT_ID_SHA256: ${{ vars.CHILU_VERIFIED_GITHUB_LOGIN_CLIENT_ID_SHA256 }}
+          EXPECTED_GITHUB_OWNER_ID_SHA256: ${{ vars.CHILU_VERIFIED_GITHUB_OWNER_ID_SHA256 }}
+          EXPECTED_FIREBASE_API_KEY_SHA256: ${{ vars.CHILU_VERIFIED_FIREBASE_API_KEY_SHA256 }}
+          EXPECTED_FIREBASE_PROJECT_ID_SHA256: ${{ vars.CHILU_VERIFIED_FIREBASE_PROJECT_ID_SHA256 }}
+          EXPECTED_FIREBASE_APP_ID_SHA256: ${{ vars.CHILU_VERIFIED_FIREBASE_APP_ID_SHA256 }}
           WRANGLER_SEND_METRICS: 'false'
         run: |
           node "$RUNNER_TEMP/chilu-preflight.mjs"
           pnpm exec wrangler deploy --config wrangler.chilu-dev.json --keep-vars --message "chilu.dev ${GITHUB_SHA}"
       - name: Verify published home, build, favicon, and non-mutating access
         if: inputs.operation == 'publish'
+        env:
+          EXPECTED_FIREBASE_API_KEY_SHA256: ${{ vars.CHILU_VERIFIED_FIREBASE_API_KEY_SHA256 }}
+          EXPECTED_FIREBASE_PROJECT_ID_SHA256: ${{ vars.CHILU_VERIFIED_FIREBASE_PROJECT_ID_SHA256 }}
+          EXPECTED_FIREBASE_APP_ID_SHA256: ${{ vars.CHILU_VERIFIED_FIREBASE_APP_ID_SHA256 }}
         run: |
           node --input-type=module <<'CHILU_RELEASE'
           import {readFileSync, appendFileSync} from 'node:fs';
@@ -317,8 +364,18 @@ jobs:
           for (const path of ['/assets/brand/plot-tab-light-v3.png','/assets/brand/plot-favicon-v3.js']) await checkAsset(path);
           if (!html.includes('/assets/brand/plot-favicon-v3.js')) throw new Error('Theme favicon switch script is missing');
           const r = await fetch(origin + '/auth/status', {redirect:'error',cache:'no-store'});
-          if (r.ok !== true || !r.headers.get('content-type')?.includes('application/json') || (await r.json()).enabled !== true)
-            throw new Error('Destination login configuration requires attention before release');
+          if (r.ok !== true || !r.headers.get('content-type')?.includes('application/json'))
+            throw new Error('Destination login status is unavailable');
+          const auth = await r.json();
+          if (auth?.enabled !== true || auth.github !== true || auth.provider !== 'github' || auth.access !== false || auth.signup !== true ||
+              !auth.firebase || auth.firebase.projectId !== 'plot-518705' || auth.firebase.authDomain !== auth.firebase.projectId + '.firebaseapp.com')
+            throw new Error('Destination GitHub and Firebase login configuration requires attention before release');
+          for (const [key,pinName] of [['apiKey','FIREBASE_API_KEY'],['projectId','FIREBASE_PROJECT_ID'],['appId','FIREBASE_APP_ID']]) {
+            const value = auth.firebase[key], pin = process.env['EXPECTED_' + pinName + '_SHA256'];
+            if (typeof value !== 'string' || !value || !/^[0-9a-f]{64}$/.test(pin ?? '') ||
+                Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))).toString('hex') !== pin)
+              throw new Error('Published Firebase configuration does not match the independently verified pin');
+          }
           const anonymous = await fetch(origin + '/api/session', {redirect:'manual',cache:'no-store'});
           if (![401,403].includes(anonymous.status)) throw new Error('Unable to verify unauthenticated workspace access is denied');
           appendFileSync(process.env.GITHUB_STEP_SUMMARY, 'Automated checks passed: home, title, build assets, theme favicon, auth status, anonymous API denial.\n' +

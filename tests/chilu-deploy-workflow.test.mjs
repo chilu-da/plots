@@ -1,5 +1,6 @@
 import {strict as assert} from 'node:assert';
 import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {test} from 'node:test';
 
@@ -26,7 +27,7 @@ const env = {
   DESTINATION_ACCOUNT_ID:account, EXPECTED_ACCOUNT_ID:account, DESTINATION_STORAGE_ID:db,
   EXPECTED_STORAGE_ID:db, EXPECTED_D1_NAME:app+'-db', EXPECTED_WORKER_ID:'NEW',
   CLOUDFLARE_API_TOKEN:'MOCK-NOT-A-REAL-TOKEN', RELEASE_OPERATION:'preflight',
-  PLOT_WORKSPACE_ID:'workspace', EXPECTED_WORKSPACE_ID:'workspace',
+  PLOT_WORKSPACE_ID:'projects', EXPECTED_WORKSPACE_ID:'projects',
 };
 const z = {id:zone,name:'chilu.dev',status:'active',account:{id:account}};
 const domain = {id:domainId,hostname:host,service:app,environment:'production',zone_id:zone,zone_name:'chilu.dev',enabled:true,previews_enabled:false};
@@ -36,7 +37,7 @@ const privateWorker = {id:wid,name:app,deployed_on:null,subdomain:{enabled:false
   references:{domains:[],dispatch_namespace_outbounds:[],durable_objects:[],queues:[],workers:[]}};
 const paginated = new Set(['zone','allZones','hostDomains','serviceDomains','workers','dns','wild']);
 const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
-const execute = new AsyncFunction('process','fetch','writeFileSync','readdirSync', preflight.replace(/^import .*;\n/,''));
+const execute = new AsyncFunction('process','fetch','writeFileSync','readdirSync','createHash', preflight.replace(/^import .*;\n/gm,''));
 const executeRelease = new AsyncFunction('process','fetch','readFileSync','appendFileSync','crypto',release.replace(/^import .*;\n/,''));
 function context() {
   return {e:{...env},answers:{zone:[structuredClone(z)],allZones:[structuredClone(z)],db:{uuid:db,name:env.EXPECTED_D1_NAME},
@@ -80,7 +81,7 @@ async function attempt(change) {
       assert.equal(init.method,'POST');
       const q=JSON.parse(init.body);
       assert.ok(['SELECT name FROM d1_migrations','SELECT id FROM workspaces WHERE id = ?'].includes(q.sql),'only fixed SELECT queries permitted');
-      const rows=q.sql.includes('workspaces')?(c.missingWorkspace?[]:[{id:'workspace'}]):c.pending?[]:c.extraMigration?[{name:'0001.sql'},{name:'foreign.sql'}]:[{name:'0001.sql'}];
+      const rows=q.sql.includes('workspaces')?(c.missingWorkspace?[]:[{id:'projects'}]):c.pending?[]:c.extraMigration?[{name:'0001.sql'},{name:'foreign.sql'}]:[{name:'0001.sql'}];
       result=[{success:c.querySuccess,results:rows}];
     }else assert.ok(init.method===undefined || init.method==='GET');
     let body={success:!c.blocked,errors:[],result};
@@ -94,9 +95,26 @@ async function attempt(change) {
       reservation=value;return;
     }
     assert.equal(path,'wrangler.chilu-dev.json');cfg=JSON.parse(value)
-  },()=>['0001.sql']);
+  },()=>['0001.sql'],createHash);
   return {c,action,config:()=>cfg,reservation:()=>reservation};
 }
+const authPublic = {
+  GITHUB_LOGIN_CLIENT_ID:'MOCK_CLIENT_ID',
+  GITHUB_OWNER_ID:'236574629',
+  FIREBASE_API_KEY:'MOCK_API_KEY',
+  FIREBASE_PROJECT_ID:'plot-518705',
+  FIREBASE_APP_ID:'mock-app',
+};
+const authPins = Object.fromEntries(Object.entries(authPublic).map(([name,value])=>['EXPECTED_'+name+'_SHA256',createHash('sha256').update(value,'utf8').digest('hex')]));
+function publishReady(c) {
+  c.e.RELEASE_OPERATION='publish';c.e.EXPECTED_WORKER_ID=wid;
+  Object.assign(c.e,authPins);
+  c.answers.workers=[{...structuredClone(privateWorker),deployed_on:'2026-12-27T00:00:00Z'}];
+  c.answers.settings.bindings.push({name:'GITHUB_LOGIN_CLIENT_SECRET',type:'secret_text'},...Object.entries({
+    ...authPublic,SITE_ORIGIN:'https://'+host,WORKSPACE:c.e.EXPECTED_WORKSPACE_ID,PUBLIC_SIGNUP:'yes'
+  }).map(([name,text])=>({name,type:'plain_text',text})));
+}
+
 async function allow(name, change) {
   await test(name, async()=>{const a=await attempt(change);await a.action();assert.equal(a.config().d1_databases[0].database_id,db);assert.equal(a.config().routes[0].pattern,host);assert.equal(a.config().workers_dev,false);assert.ok(a.c.requests.includes('hostDomains')&&a.c.requests.includes('serviceDomains'));});
 }
@@ -105,7 +123,44 @@ async function deny(name, change) {
 }
 await allow('new independently verified destination',()=>{});
 await allow('existing identity, bindings, aliases and previews verified',existing);
-await allow('publish with exact applied schema and workspace',c=>c.e.RELEASE_OPERATION='publish');
+await allow('publish from pinned private deployment with exact auth, schema and workspace',publishReady);
+await deny('publish rejects NEW even with schema/workspace ready',c=>c.e.RELEASE_OPERATION='publish');
+await deny('publish rejects a foreign identity',c=>{publishReady(c);c.e.EXPECTED_WORKER_ID='a'.repeat(32)});
+await deny('publish rejects existing public domain',c=>{publishReady(c);existing(c)});
+await deny('publish rejects account inventory subdomain enablement',c=>{publishReady(c);c.answers.workers[0].subdomain.enabled=true});
+await deny('publish rejects account inventory previews enablement',c=>{publishReady(c);c.answers.workers[0].subdomain.previews_enabled=true});
+await deny('publish rejects missing private deployment',c=>{publishReady(c);c.answers.workers[0].deployed_on=null});
+for(const name of ['GITHUB_LOGIN_CLIENT_SECRET',...Object.keys(authPublic),'SITE_ORIGIN','WORKSPACE','PUBLIC_SIGNUP']){
+  await deny('publish rejects missing binding '+name,c=>{publishReady(c);c.answers.settings.bindings=c.answers.settings.bindings.filter(b=>b.name!==name)});
+  await deny('publish rejects wrong binding type '+name,c=>{publishReady(c);c.answers.settings.bindings.find(b=>b.name===name).type='json'});
+}
+for(const name of Object.keys(authPublic)){
+  await deny('publish rejects missing auth pin '+name,c=>{publishReady(c);delete c.e['EXPECTED_'+name+'_SHA256']});
+  await deny('publish rejects malformed pin '+name,c=>{publishReady(c);c.e['EXPECTED_'+name+'_SHA256']='invalid'});
+  await deny('publish rejects mismatched pinned value '+name,c=>{publishReady(c);c.answers.settings.bindings.find(b=>b.name===name).text='other'});
+}
+await deny('publish rejects non-numeric owner even if pin matches',c=>{
+  publishReady(c);const owner='not-owner-id';
+  c.answers.settings.bindings.find(b=>b.name==='GITHUB_OWNER_ID').text=owner;
+  c.e.EXPECTED_GITHUB_OWNER_ID_SHA256=createHash('sha256').update(owner).digest('hex');
+});
+await deny('publish rejects a different numeric owner even with matching configured pin',c=>{
+  publishReady(c);const owner='9999';
+  c.answers.settings.bindings.find(b=>b.name==='GITHUB_OWNER_ID').text=owner;
+  c.e.EXPECTED_GITHUB_OWNER_ID_SHA256=createHash('sha256').update(owner).digest('hex');
+});
+await deny('publish rejects a different Firebase project even with matching configured pin',c=>{
+  publishReady(c);const project='different-project';
+  c.answers.settings.bindings.find(b=>b.name==='FIREBASE_PROJECT_ID').text=project;
+  c.e.EXPECTED_FIREBASE_PROJECT_ID_SHA256=createHash('sha256').update(project).digest('hex');
+});
+await deny('publish rejects signup drift',c=>{publishReady(c);c.answers.settings.bindings.find(b=>b.name==='PUBLIC_SIGNUP').text='no'});
+await deny('publish rejects missing static assets binding',c=>{publishReady(c);c.answers.settings.bindings=c.answers.settings.bindings.filter(b=>b.name!=='ASSETS')});
+for(const [name,type] of [['ALLOW_ACTIONS','plain_text'],['ACCESS_TEAM','plain_text'],['OWNER_EMAIL','plain_text'],['GITHUB_APP_PRIVATE_KEY','secret_text'],['CF_API_TOKEN','secret_text']]){
+  await deny('publish refuses unreviewed binding '+name,c=>{publishReady(c);c.answers.settings.bindings.push({name,type})});
+}
+await deny('publish rejects origin drift',c=>{publishReady(c);c.answers.settings.bindings.find(b=>b.name==='SITE_ORIGIN').text='https://different.example'});
+await deny('publish rejects workspace drift',c=>{publishReady(c);c.answers.settings.bindings.find(b=>b.name==='WORKSPACE').text='other'});
 await deny('missing account pin',c=>delete c.e.EXPECTED_ACCOUNT_ID);
 await deny('wrong storage pin',c=>c.e.EXPECTED_STORAGE_ID='wrong');
 await deny('wrong database API name',c=>c.answers.db.name='wrong-app');
@@ -156,13 +211,13 @@ await deny('same Worker legacy ordinary route',c=>c.answers.routes=[{pattern:'le
 await deny('same Worker target ordinary route',c=>c.answers.routes=[{pattern:host+'/*',script:app}]);
 await deny('malformed route pattern',c=>c.answers.routes=[{pattern:'https://',script:'other'}]);
 await deny('explicit no-script exclusion intercepts target',c=>c.answers.routes=[{pattern:host+'/*',script:null}]);
-await deny('publish missing migration',c=>{c.e.RELEASE_OPERATION='publish';c.pending=true});
-await deny('publish unexpected extra migration',c=>{c.e.RELEASE_OPERATION='publish';c.extraMigration=true});
-await deny('publish query success not boolean',c=>{c.e.RELEASE_OPERATION='publish';c.querySuccess='true'});
+await deny('publish missing migration',c=>{publishReady(c);c.pending=true});
+await deny('publish unexpected extra migration',c=>{publishReady(c);c.extraMigration=true});
+await deny('publish query success not boolean',c=>{publishReady(c);c.querySuccess='true'});
 if(isPlot){
   await deny('workspace pin missing',c=>delete c.e.EXPECTED_WORKSPACE_ID);
   await deny('workspace pin mismatch',c=>c.e.EXPECTED_WORKSPACE_ID='another');
-  await deny('publish missing workspace',c=>{c.e.RELEASE_OPERATION='publish';c.missingWorkspace=true});
+  await deny('publish missing workspace',c=>{publishReady(c);c.missingWorkspace=true});
 }
 
 // Plot private bootstrap runs only after the separate D1 migrate phase. It can create one
@@ -285,7 +340,10 @@ function releaseContext() {
   const origin='https://'+host;
   const ico=isPlot?'/assets/brand/plot-tab-dark-v3.png':'/favicon.svg',script='/assets/app.js';
   const html='<html><title>'+app+'</title><link rel="icon" href="'+ico+'"><script type="module" src="'+script+'"></script>'+(isPlot?'<script src="/assets/brand/plot-favicon-v3.js"></script>':'')+'</html>';
-  return {origin,ico,script,html,live:html,badAsset:false,authEnabled:true,anonStatus:401,apiStatus:404,summary:''};
+  return {origin,ico,script,html,live:html,badAsset:false,authEnabled:true,github:true,provider:'github',access:false,signup:true,
+    firebase:{apiKey:authPublic.FIREBASE_API_KEY,projectId:authPublic.FIREBASE_PROJECT_ID,
+      authDomain:authPublic.FIREBASE_PROJECT_ID+'.firebaseapp.com',appId:authPublic.FIREBASE_APP_ID},
+    authPins:{...authPins},anonStatus:401,apiStatus:404,summary:''};
 }
 async function runRelease(change) {
   const c=releaseContext();change?.(c);
@@ -293,13 +351,13 @@ async function runRelease(change) {
   const fetch=async (path,options)=>{
     const u=new URL(path);assert.equal(u.origin,c.origin);
     if(u.pathname==='/')return {ok:true,headers:new Headers({'content-type':'text/html'}),text:async()=>c.live};
-    if(u.pathname==='/auth/status')return {ok:true,headers:new Headers({'content-type':'application/json'}),json:async()=>({enabled:c.authEnabled})};
+    if(u.pathname==='/auth/status')return {ok:true,headers:new Headers({'content-type':'application/json'}),json:async()=>({enabled:c.authEnabled,github:c.github,provider:c.provider,access:c.access,signup:c.signup,firebase:c.firebase})};
     if(u.pathname==='/api/session')return {status:c.anonStatus};
     if(u.pathname.startsWith('/api/boards/'))return {status:c.apiStatus,headers:new Headers({'content-type':'application/json'})};
     const asset=Buffer.from(c.badAsset&&u.pathname===c.ico?'wrong bytes':'valid-dist'+u.pathname);
     return {ok:true,arrayBuffer:async()=>asset};
   };
-  await executeRelease({env:{GITHUB_STEP_SUMMARY:'mock-summary'}},fetch,read,(p,s)=>{assert.equal(p,'mock-summary');c.summary+=s},globalThis.crypto);
+  await executeRelease({env:{GITHUB_STEP_SUMMARY:'mock-summary',...c.authPins}},fetch,read,(p,s)=>{assert.equal(p,'mock-summary');c.summary+=s},globalThis.crypto);
   return c.summary;
 }
 await test('publish automated smoke runs against matching root, title, assets and favicon',async()=>{
@@ -311,5 +369,13 @@ await test('publish rejects wrong favicon link',()=>assert.rejects(runRelease(c=
 await test('publish rejects changed favicon bytes',()=>assert.rejects(runRelease(c=>c.badAsset=true)));
 if(isPlot){
   await test('publish rejects non-boolean enabled auth',()=>assert.rejects(runRelease(c=>c.authEnabled='true')));
+  await test('published smoke rejects false GitHub auth',()=>assert.rejects(runRelease(c=>c.github=false)));
+  await test('published smoke rejects truthy non-boolean GitHub auth',()=>assert.rejects(runRelease(c=>c.github='true')));
+  await test('published smoke rejects wrong provider',()=>assert.rejects(runRelease(c=>c.provider='access')));
+  await test('published smoke rejects unexpected alternate access',()=>assert.rejects(runRelease(c=>c.access=true)));
+  await test('published smoke rejects disabled signup',()=>assert.rejects(runRelease(c=>c.signup=false)));
+  await test('published smoke rejects absent Firebase config',()=>assert.rejects(runRelease(c=>c.firebase=null)));
+  for(const key of ['apiKey','projectId','authDomain','appId'])await test('published smoke rejects mismatching Firebase '+key,()=>assert.rejects(runRelease(c=>c.firebase[key]='other')));
+  await test('published smoke rejects absent Firebase pin',()=>assert.rejects(runRelease(c=>delete c.authPins.EXPECTED_FIREBASE_API_KEY_SHA256)));
   await test('publish rejects anonymous API access',()=>assert.rejects(runRelease(c=>c.anonStatus=200)));
 }else await test('publish rejects broken non-mutating D1 API read',()=>assert.rejects(runRelease(c=>c.apiStatus=500)));
