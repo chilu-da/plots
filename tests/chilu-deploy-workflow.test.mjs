@@ -32,6 +32,8 @@ const z = {id:zone,name:'chilu.dev',status:'active',account:{id:account}};
 const domain = {id:domainId,hostname:host,service:app,environment:'production',zone_id:zone,zone_name:'chilu.dev',enabled:true,previews_enabled:false};
 const worker = {id:wid,name:app,references:{domains:[{id:domainId,hostname:host,zone_id:zone}],dispatch_namespace_outbounds:[],durable_objects:[],queues:[],workers:[]}};
 const bindings = {bindings:[{name:'DB',type:'d1',database_id:db},{name:'ASSETS',type:'assets'}]};
+const privateWorker = {id:wid,name:app,deployed_on:null,subdomain:{enabled:false,previews_enabled:false},
+  references:{domains:[],dispatch_namespace_outbounds:[],durable_objects:[],queues:[],workers:[]}};
 const paginated = new Set(['zone','allZones','hostDomains','serviceDomains','workers','dns','wild']);
 const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
 const execute = new AsyncFunction('process','fetch','writeFileSync','readdirSync', preflight.replace(/^import .*;\n/,''));
@@ -39,7 +41,7 @@ const executeRelease = new AsyncFunction('process','fetch','readFileSync','appen
 function context() {
   return {e:{...env},answers:{zone:[structuredClone(z)],allZones:[structuredClone(z)],db:{uuid:db,name:env.EXPECTED_D1_NAME},
     hostDomains:[],serviceDomains:[],workers:[],dns:[],wild:[],routes:[],settings:structuredClone(bindings),
-    subdomain:{enabled:false,previews_enabled:false}}, override:{},pending:false,extraMigration:false,missingWorkspace:false,querySuccess:true,blocked:false,requests:[]};
+    subdomain:{enabled:false,previews_enabled:false},create:structuredClone(privateWorker)}, override:{},pending:false,extraMigration:false,missingWorkspace:false,querySuccess:true,blocked:false,requests:[],creates:0,createConflict:false};
 }
 function existing(c) {
   c.e.EXPECTED_WORKER_ID=wid;
@@ -61,13 +63,20 @@ function keyFor(url) {
   assert.fail('Unexpected mock path: '+p);
 }
 async function attempt(change) {
-  const c=context();change?.(c);let cfg;
+  const c=context();change?.(c);let cfg, reservation;
   const fetch=async (path,init={})=>{
     const url=new URL(path);
     assert.equal(url.origin,'https://api.cloudflare.com');
-    const k=keyFor(url); c.requests.push(k);
+    const k=init.method==='POST' && url.pathname.endsWith('/workers/workers')?'create':keyFor(url); c.requests.push(k);
     let result=c.answers[k];
-    if(k==='query'){
+    if(k==='create'){
+      assert.equal(c.e.RELEASE_OPERATION,'bootstrap');
+      assert.equal(c.e.BOOTSTRAP_PHASE,'reserve');
+      assert.equal(url.pathname,'/client/v4/accounts/'+account+'/workers/workers');
+      assert.deepEqual(JSON.parse(init.body),{name:app,logpush:false,observability:{enabled:false},tags:[],tail_consumers:[],subdomain:{enabled:false,previews_enabled:false}});
+      c.creates++;
+      if(c.createConflict)return {ok:false,status:409,json:async()=>({success:false,errors:[{code:10040}],result:null})};
+    } else if(k==='query'){
       assert.equal(init.method,'POST');
       const q=JSON.parse(init.body);
       assert.ok(['SELECT name FROM d1_migrations','SELECT id FROM workspaces WHERE id = ?'].includes(q.sql),'only fixed SELECT queries permitted');
@@ -79,8 +88,14 @@ async function attempt(change) {
     if(c.override[k]) body=c.override[k](body);
     return {ok:!c.blocked,status:c.blocked?403:200,json:async()=>body};
   };
-  const action=()=>execute({env:c.e},fetch,(path,value)=>{assert.equal(path,'wrangler.chilu-dev.json');cfg=JSON.parse(value)},()=>['0001.sql']);
-  return {c,action,config:()=>cfg};
+  const action=()=>execute({env:c.e},fetch,(path,value,opts)=>{
+    if(path==='mock-temp/plot-bootstrap-id'){
+      assert.deepEqual(opts,{mode:0o600,flag:'wx'});
+      reservation=value;return;
+    }
+    assert.equal(path,'wrangler.chilu-dev.json');cfg=JSON.parse(value)
+  },()=>['0001.sql']);
+  return {c,action,config:()=>cfg,reservation:()=>reservation};
 }
 async function allow(name, change) {
   await test(name, async()=>{const a=await attempt(change);await a.action();assert.equal(a.config().d1_databases[0].database_id,db);assert.equal(a.config().routes[0].pattern,host);assert.equal(a.config().workers_dev,false);assert.ok(a.c.requests.includes('hostDomains')&&a.c.requests.includes('serviceDomains'));});
@@ -149,6 +164,93 @@ if(isPlot){
   await deny('workspace pin mismatch',c=>c.e.EXPECTED_WORKSPACE_ID='another');
   await deny('publish missing workspace',c=>{c.e.RELEASE_OPERATION='publish';c.missingWorkspace=true});
 }
+
+// Plot private bootstrap runs only after the separate D1 migrate phase. It can create one
+// Worker identity using create-only POST and otherwise makes only READs (including fixed SQL SELECTs).
+function bootstrap(c,phase='') {
+  c.e.RELEASE_OPERATION='bootstrap';c.e.BOOTSTRAP_PHASE=phase;c.e.RUNNER_TEMP='mock-temp';
+  if(['verify-empty','verify-deployed'].includes(phase)){
+    c.e.BOOTSTRAP_CREATED_ID=wid;
+    c.answers.workers=[structuredClone(privateWorker)];
+    if(phase==='verify-deployed')c.answers.workers[0].deployed_on='2026-12-27T00:00:00Z';
+  }
+}
+function privateConfig(a) {
+  assert.equal(a.config().name,'plot');
+  assert.deepEqual(a.config().routes,[]);
+  assert.equal(a.config().workers_dev,false);
+  assert.equal(a.config().preview_urls,false);
+  assert.ok(!('route' in a.config()));
+  assert.equal(a.config().d1_databases[0].database_id,db);
+  assert.ok(a.c.requests.includes('allZones')&&a.c.requests.includes('routes')&&a.c.requests.includes('dns')&&a.c.requests.includes('wild'));
+  assert.equal(a.c.requests.filter(k=>k==='query').length,2);
+}
+await test('bootstrap initial preflight generates a strictly private config with no remote mutation',async()=>{
+  const a=await attempt(c=>bootstrap(c));await a.action();privateConfig(a);
+  assert.equal(a.c.creates,0);assert.equal(a.reservation(),undefined);
+});
+await test('bootstrap reserves exactly one new disabled Worker identity after all guards',async()=>{
+  const a=await attempt(c=>bootstrap(c,'reserve'));await a.action();privateConfig(a);
+  assert.equal(a.reservation(),wid);assert.equal(a.c.creates,1);
+  assert.equal(a.c.requests.at(-1),'create');
+});
+await test('bootstrap create-only API conflict fails closed without config or retry',async()=>{
+  const a=await attempt(c=>{bootstrap(c,'reserve');c.createConflict=true});
+  await assert.rejects(a.action());assert.equal(a.c.creates,1);assert.equal(a.reservation(),undefined);assert.equal(a.config(),undefined);
+});
+for(const [name,change] of [
+  ['non-NEW pin',c=>c.e.EXPECTED_WORKER_ID=wid],
+  ['existing Worker',c=>c.answers.workers=[structuredClone(privateWorker)]],
+  ['existing custom domain',c=>{c.answers.hostDomains=[structuredClone(domain)];c.answers.serviceDomains=[structuredClone(domain)]}],
+  ['route conflict',c=>c.answers.routes=[{pattern:host+'/*',script:'foreign'}]],
+  ['existing DNS record',c=>c.answers.dns=[{name:host,type:'AAAA'}]],
+  ['wildcard DNS',c=>c.answers.wild=[{name:'*.chilu.dev',type:'A'}]],
+  ['ambiguous zone',c=>c.answers.allZones.push({...z,id:'a'.repeat(32),name:'other.dev'})],
+  ['unapplied schema',c=>c.pending=true],
+  ['other schema',c=>c.extraMigration=true],
+  ['missing workspace',c=>c.missingWorkspace=true],
+  ['missing temporary directory',c=>delete c.e.RUNNER_TEMP],
+  ['some other reserved ID',c=>c.e.BOOTSTRAP_CREATED_ID=wid],
+]) {
+  await test('bootstrap refuses '+name+' before any create',async()=>{
+    const a=await attempt(c=>{bootstrap(c,'reserve');change(c)});
+    await assert.rejects(a.action());assert.equal(a.c.creates,0);assert.equal(a.config(),undefined);
+  });
+}
+await test('bootstrap rejects ambiguous create response; does not deploy or retry',async()=>{
+  const a=await attempt(c=>{bootstrap(c,'reserve');c.answers.create.subdomain.previews_enabled=true});
+  await assert.rejects(a.action());assert.equal(a.c.creates,1);assert.equal(a.reservation(),undefined);assert.equal(a.config(),undefined);
+});
+await test('verify-empty allows only the just-reserved private empty identity',async()=>{
+  const a=await attempt(c=>bootstrap(c,'verify-empty'));await a.action();privateConfig(a);assert.equal(a.c.creates,0);
+  assert.ok(!a.c.requests.includes('settings'),'an undeployed worker does not have script bindings yet');
+});
+await test('verify-deployed requires D1 binding and independent private settings',async()=>{
+  const a=await attempt(c=>bootstrap(c,'verify-deployed'));await a.action();privateConfig(a);
+  assert.equal(a.c.creates,0);assert.ok(a.c.requests.includes('settings')&&a.c.requests.includes('subdomain'));
+});
+for(const [name,phase,change] of [
+  ['missing reserved Worker','verify-empty',c=>c.answers.workers=[]],
+  ['wrong reserved worker ID','verify-empty',c=>c.answers.workers[0].id='a'.repeat(32)],
+  ['active subdomain','verify-empty',c=>c.answers.workers[0].subdomain.enabled=true],
+  ['active previews','verify-empty',c=>c.answers.workers[0].subdomain.previews_enabled=true],
+  ['already deployed','verify-empty',c=>c.answers.workers[0].deployed_on='2026-12-27T00:00:00Z'],
+  ['unknown prior deployment','verify-empty',c=>delete c.answers.workers[0].deployed_on],
+  ['unexpected Worker integration','verify-empty',c=>c.answers.workers[0].references.workers.push({id:wid})],
+  ['DNS changed after reservation','verify-empty',c=>c.answers.dns=[{name:host,type:'A'}]],
+  ['route changed after reservation','verify-empty',c=>c.answers.routes=[{pattern:host+'/*',script:app}]],
+  ['unproven deployment','verify-deployed',c=>c.answers.workers[0].deployed_on=null],
+  ['wrong D1 binding after deploy','verify-deployed',c=>c.answers.settings.bindings[0].database_id='wrong'],
+  ['active legacy subdomain after deploy','verify-deployed',c=>c.answers.subdomain.enabled=true],
+  ['active preview after deploy','verify-deployed',c=>c.answers.subdomain.previews_enabled=true],
+]) {
+  await test('private '+phase+' rejects '+name,async()=>{
+    const a=await attempt(c=>{bootstrap(c,phase);change(c)});
+    await assert.rejects(a.action());assert.equal(a.c.creates,0);assert.equal(a.config(),undefined);
+  });
+}
+await deny('non-bootstrap operation refuses reservation state',c=>{c.e.BOOTSTRAP_PHASE='reserve'});
+
 await test('actual workflow shell syntax / separated write operation guards',()=>{
   const steps=[...wf.matchAll(/^ {6}- name: ([^\n]+)\n((?:^(?! {6}- )[^\n]*\n)*)/gm)].map(m=>({name:m[1],raw:m[2]}));
   const get=name=>steps.find(s=>s.name.includes(name))?.raw;
@@ -162,6 +264,17 @@ await test('actual workflow shell syntax / separated write operation guards',()=
   assert.ok(publish.indexOf(driftGuard)>=0&&publish.indexOf(driftGuard)<publish.indexOf('deploy --config'));
   assert.ok(!migrate.includes(' deploy ')&&!publish.includes('migrations apply')&&!wf.includes('time-travel restore'));
   assert.ok(wf.indexOf('--dry-run')<wf.indexOf('Record recovery bookmark'));
+  const bootstrapStep=get('Bootstrap private');
+  assert.match(bootstrapStep,/if: inputs\.operation == 'bootstrap'/);
+  const reserve=bootstrapStep.indexOf('BOOTSTRAP_PHASE=reserve');
+  const verifyEmpty=bootstrapStep.indexOf('BOOTSTRAP_PHASE=verify-empty');
+  const privateDeploy=bootstrapStep.indexOf('deploy --config');
+  const verifyDeployed=bootstrapStep.indexOf('BOOTSTRAP_PHASE=verify-deployed');
+  assert.ok(reserve>=0&&reserve<verifyEmpty&&verifyEmpty<privateDeploy&&privateDeploy<verifyDeployed);
+  assert.match(bootstrapStep,/c\.workers_dev!==false\|\|c\.preview_urls!==false\|\|!Array\.isArray\(c\.routes\)\|\|c\.routes\.length!==0/);
+  assert.ok(!bootstrapStep.includes('migrations apply')&&!bootstrapStep.includes('d1 execute')&&!bootstrapStep.includes('CHILU_RELEASE'));
+  assert.match(preflight,/config\.routes = bootstrap \? \[\] : \[\{ pattern: 'plot\.chilu\.dev', custom_domain: true \}\]/);
+  assert.equal([...bootstrapStep.matchAll(/wrangler deploy --config/g)].length,1);
   for(const m of wf.matchAll(/^ {8}run: \|\n((?:^ {10}[^\n]*\n)+)/gm)){
     const shell=m[1].replace(/^ {10}/gm,'');
     const parsed=spawnSync('bash',['-n'],{input:shell,encoding:'utf8'});

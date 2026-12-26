@@ -3,11 +3,11 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: 'Read-only by default; migrate and publish are separate operations'
+        description: 'Read-only by default; migrate, private bootstrap and publish are separate operations'
         required: true
         default: preflight
         type: choice
-        options: [preflight, migrate, publish]
+        options: [preflight, migrate, bootstrap, publish]
       account_id:
         description: 'Cloudflare account ID that owns chilu.dev'
         required: true
@@ -98,6 +98,14 @@ jobs:
             domains.some(d => !serviceDomains.some(s => s.id === d.id)))
             throw new Error('Custom domain ownership, service aliases, or previews are ambiguous; refusing changes');
           
+          const operation = process.env.RELEASE_OPERATION;
+          if (!['preflight','migrate','bootstrap','publish'].includes(operation)) throw new Error('Unknown release operation');
+          const bootstrap = operation === 'bootstrap';
+          const phase = process.env.BOOTSTRAP_PHASE ?? '';
+          const reserved = process.env.BOOTSTRAP_CREATED_ID ?? '';
+          if ((!bootstrap && (phase || reserved)) || (bootstrap && !['','reserve','verify-empty','verify-deployed'].includes(phase)) ||
+              (['verify-empty','verify-deployed'].includes(phase) ? !/^[0-9a-f]{32}$/.test(reserved) : reserved !== ''))
+            throw new Error('Unexpected private bootstrap state');
           const workerPrefix = '/accounts/' + account + '/workers/';
           const workers = await paged(workerPrefix + 'workers?page=1&per_page=100');
           if (workers.some(w => typeof w?.id !== 'string' || !w.id || typeof w.name !== 'string' || !w.name))
@@ -106,10 +114,13 @@ jobs:
           const names = workers.filter(w => w.name === worker);
           const expectedWorker = process.env.EXPECTED_WORKER_ID;
           if (!expectedWorker || !/^(NEW|[0-9a-f]{32})$/.test(expectedWorker)) throw new Error('Pin CHILU_VERIFIED_WORKER_ID to the confirmed immutable worker ID, or NEW if independently verified absent');
-          if (expectedWorker === 'NEW') {
+          if (bootstrap && (expectedWorker !== 'NEW' || domains.length !== 0))
+            throw new Error('Private bootstrap requires an independently verified NEW Worker and no domains');
+          const privateCheck = bootstrap && ['verify-empty','verify-deployed'].includes(phase);
+          if (expectedWorker === 'NEW' && !privateCheck) {
             if (names.length !== 0 || domains.length !== 0) throw new Error('Worker expected absent, but the name or hostname is already in use');
           } else {
-            if (names.length !== 1 || names[0].id !== expectedWorker) throw new Error('The existing Worker identity does not match the independently verified ID');
+            if (names.length !== 1 || names[0].id !== (privateCheck ? reserved : expectedWorker)) throw new Error('The existing Worker identity does not match the independently verified ID');
             const existing = names[0];
             // A Worker serving other integrations cannot safely be overwritten by this deployment.
             const refs = existing.references;
@@ -117,19 +128,29 @@ jobs:
                 refs.domains.some(d => !domains.some(s => s.id === d.id && s.hostname === d.hostname && s.zone_id === d.zone_id)) ||
                 ['dispatch_namespace_outbounds','durable_objects','queues','workers'].some(k => !Array.isArray(refs[k]) || refs[k].length))
               throw new Error('Existing Worker dependencies/aliases are not proven safe');
-            const settings = await request(workerPrefix + 'scripts/' + worker + '/settings');
-            if (!Array.isArray(settings?.bindings) || settings.bindings.some(b => typeof b?.name !== 'string' || !b.name || typeof b.type !== 'string') ||
-                new Set(settings.bindings.map(b => b.name)).size !== settings.bindings.length)
-              throw new Error('Cannot verify existing Worker bindings');
-            const db = settings.bindings.filter(b => b.type === 'd1');
-            if (db.length !== 1 || db[0].name !== 'DB' || (db[0].database_id ?? db[0].id) !== storage ||
-                (db[0].database_id !== undefined && db[0].id !== undefined && db[0].id !== db[0].database_id) ||
-                settings.bindings.some(b => b.type !== 'd1' && !['plain_text','secret_text','json'].includes(b.type) && !(b.type === 'assets' && b.name === 'ASSETS')) ||
-                settings.bindings.some(b => b.name === 'ASSETS' && b.type !== 'assets'))
-              throw new Error('Existing Worker has an unverified or conflicting binding');
-            const subdomain = await request(workerPrefix + 'scripts/' + worker + '/subdomain');
-            if (subdomain?.enabled !== false || subdomain.previews_enabled !== false)
-              throw new Error('Existing Worker has active or unverified workers.dev routes/previews');
+            if (privateCheck && (existing.subdomain?.enabled !== false || existing.subdomain.previews_enabled !== false))
+              throw new Error('Reserved Worker must have both subdomain and previews disabled');
+            if (phase === 'verify-empty') {
+              if (existing.deployed_on !== null) throw new Error('Reserved Worker already has or cannot prove absence of a deployment');
+            } else {
+              if (phase === 'verify-deployed' && (typeof existing.deployed_on !== 'string' || !Number.isFinite(Date.parse(existing.deployed_on))))
+                throw new Error('Cannot prove deployment of the reserved Worker');
+              const settings = await request(workerPrefix + 'scripts/' + worker + '/settings');
+              if (!Array.isArray(settings?.bindings) || settings.bindings.some(b => typeof b?.name !== 'string' || !b.name || typeof b.type !== 'string') ||
+                  new Set(settings.bindings.map(b => b.name)).size !== settings.bindings.length)
+                throw new Error('Cannot verify existing Worker bindings');
+              const db = settings.bindings.filter(b => b.type === 'd1');
+              if (db.length !== 1 || db[0].name !== 'DB' || (db[0].database_id ?? db[0].id) !== storage ||
+                  (db[0].database_id !== undefined && db[0].id !== undefined && db[0].id !== db[0].database_id) ||
+                  settings.bindings.some(b => b.type !== 'd1' && !['plain_text','secret_text','json'].includes(b.type) && !(b.type === 'assets' && b.name === 'ASSETS')) ||
+                  settings.bindings.some(b => b.name === 'ASSETS' && b.type !== 'assets'))
+                throw new Error('Existing Worker has an unverified or conflicting binding');
+              const subdomain = await request(workerPrefix + 'scripts/' + worker + '/subdomain');
+              if (subdomain?.enabled !== false || subdomain.previews_enabled !== false)
+                throw new Error('Existing Worker has active or unverified workers.dev routes/previews');
+            }
+          }
+          if (expectedWorker !== 'NEW' || bootstrap) {
             // Inspect access-visible zone list and refuse ambiguous account-wide ordinary-route ownership.
             const accountZones = await paged('/zones?account.id=' + account + '&page=1&per_page=50');
             if (accountZones.length !== 1 || accountZones[0]?.id !== zoneId || accountZones[0]?.account?.id !== account)
@@ -151,9 +172,7 @@ jobs:
           }
           const workspace = process.env.PLOT_WORKSPACE_ID;
           if (!workspace || workspace !== process.env.EXPECTED_WORKSPACE_ID || !/^[A-Za-z0-9_-]{1,80}$/.test(workspace)) throw new Error('Workspace ID must match the independently verified CHILU_VERIFIED_WORKSPACE_ID');
-          const operation = process.env.RELEASE_OPERATION;
-          if (!['preflight','migrate','publish'].includes(operation)) throw new Error('Unknown release operation');
-          if (operation === 'publish') {
+          if (operation === 'publish' || bootstrap) {
             const sql = async (query, params = []) => {
               const result = await request('/accounts/' + account + '/d1/database/' + storage + '/query', {method: 'POST', body: JSON.stringify({sql: query, params})});
               if (!Array.isArray(result) || result.length !== 1 || result[0].success !== true || !Array.isArray(result[0].results)) throw new Error('D1 read-only readiness check failed');
@@ -166,14 +185,38 @@ jobs:
           }
           const config = {"name":"plot","main":"server/worker.ts","compatibility_date":"2026-08-01","workers_dev":false,"preview_urls":false,"assets":{"directory":"dist","binding":"ASSETS","run_worker_first":true}};
           config.account_id = account;
-          config.routes = [{ pattern: 'plot.chilu.dev', custom_domain: true }];
+          config.routes = bootstrap ? [] : [{ pattern: 'plot.chilu.dev', custom_domain: true }];
           config.d1_databases = [{ binding: 'DB', database_name: resource.name, database_id: storage, migrations_dir: 'migrations' }];
           config.vars = { SITE_ORIGIN: 'https://plot.chilu.dev', WORKSPACE: workspace };
+          if (bootstrap && phase === 'reserve') {
+            // POST creates a new Worker identity; unlike script PUT it is not an upsert.
+            // A collision or an ambiguous response ends the run. Never retry automatically.
+            if (!process.env.RUNNER_TEMP) throw new Error('Missing private bootstrap temporary directory');
+            const created = await request(workerPrefix + 'workers', {
+              method:'POST', body:JSON.stringify({name:worker, logpush:false, observability:{enabled:false},
+                tags:[],tail_consumers:[],subdomain:{enabled:false,previews_enabled:false}})
+            });
+            if (created?.name !== worker || !/^[0-9a-f]{32}$/.test(created.id ?? '') ||
+                created.deployed_on !== null || created.subdomain?.enabled !== false || created.subdomain.previews_enabled !== false)
+              throw new Error('Worker create response does not prove a private empty identity; manual review required');
+            writeFileSync(process.env.RUNNER_TEMP + '/plot-bootstrap-id', created.id, {mode:0o600,flag:'wx'});
+          }
           writeFileSync('wrangler.chilu-dev.json', JSON.stringify(config, null, 2));
           CHILU_PREFLIGHT
-          node "$RUNNER_TEMP/chilu-preflight.mjs"
+          if [ "$RELEASE_OPERATION" = bootstrap ]; then
+            if ! node "$RUNNER_TEMP/chilu-preflight.mjs" > /dev/null 2>&1; then echo 'Private bootstrap preflight failed; no Worker was created' >&2; exit 1; fi
+          else
+            node "$RUNNER_TEMP/chilu-preflight.mjs"
+          fi
       - name: Validate Worker bundle
-        run: pnpm exec wrangler deploy --config wrangler.chilu-dev.json --dry-run
+        env:
+          RELEASE_OPERATION: ${{ inputs.operation }}
+        run: |
+          if [ "$RELEASE_OPERATION" = bootstrap ]; then
+            if ! pnpm exec wrangler deploy --config wrangler.chilu-dev.json --dry-run > /dev/null 2>&1; then echo 'Private bundle dry run failed' >&2; exit 1; fi
+          else
+            pnpm exec wrangler deploy --config wrangler.chilu-dev.json --dry-run
+          fi
       # Before running migrate, confirm the repository-specific DB name and review SQL changes.
       - name: Record recovery bookmark, then migrate only the verified database
         if: inputs.operation == 'migrate'
@@ -197,6 +240,34 @@ jobs:
           node "$RUNNER_TEMP/chilu-preflight.mjs"
           pnpm exec wrangler d1 migrations apply DB --remote --config wrangler.chilu-dev.json
           pnpm exec wrangler d1 execute DB --remote --config wrangler.chilu-dev.json --command "INSERT OR IGNORE INTO workspaces (id,name) VALUES ('$PLOT_WORKSPACE_ID','Plot')"
+      - name: Bootstrap private Worker identity and code
+        if: inputs.operation == 'bootstrap'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CHILU_DEPLOY_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ inputs.account_id }}
+          DESTINATION_ACCOUNT_ID: ${{ inputs.account_id }}
+          EXPECTED_D1_NAME: ${{ vars.CHILU_VERIFIED_STORAGE_NAME }}
+          EXPECTED_ACCOUNT_ID: ${{ vars.CHILU_VERIFIED_ACCOUNT_ID }}
+          EXPECTED_STORAGE_ID: ${{ vars.CHILU_VERIFIED_STORAGE_ID }}
+          EXPECTED_WORKER_ID: ${{ vars.CHILU_VERIFIED_WORKER_ID }}
+          RELEASE_OPERATION: ${{ inputs.operation }}
+          DESTINATION_STORAGE_ID: ${{ inputs.storage_id }}
+          EXPECTED_WORKSPACE_ID: ${{ vars.CHILU_VERIFIED_WORKSPACE_ID }}
+          PLOT_WORKSPACE_ID: ${{ inputs.workspace_id }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          # The earlier local dry run succeeded. All cloud resource checks are repeated before creating anything.
+          if ! BOOTSTRAP_PHASE=reserve node "$RUNNER_TEMP/chilu-preflight.mjs" > /dev/null 2>&1; then echo 'Private Worker reservation did not complete; inspect the destination before any retry' >&2; exit 1; fi
+          # ID is local to this runner, obtained from create-only POST, never from workflow dispatch.
+          export BOOTSTRAP_CREATED_ID="$(cat "$RUNNER_TEMP/plot-bootstrap-id")"
+          # Record only an ID fingerprint so a later independent operator can identify the reserved Worker.
+          node -e "const id=process.env.BOOTSTRAP_CREATED_ID;if(!/^[0-9a-f]{32}$/.test(id))throw Error('Invalid reserved identity');require('fs').appendFileSync(process.env.GITHUB_STEP_SUMMARY,'Private Worker reserved; SHA-256 of immutable ID: '+require('crypto').createHash('sha256').update(id).digest('hex')+'\\n')"
+          if ! BOOTSTRAP_PHASE=verify-empty node "$RUNNER_TEMP/chilu-preflight.mjs" > /dev/null 2>&1; then echo 'Private Worker identity or routing checks failed; stop and review without redeploying' >&2; exit 1; fi
+          node -e "const c=require('./wrangler.chilu-dev.json');if(c.name!=='plot'||c.workers_dev!==false||c.preview_urls!==false||!Array.isArray(c.routes)||c.routes.length!==0||Object.hasOwn(c,'route'))throw Error('Private configuration required')"
+          if ! pnpm exec wrangler deploy --config wrangler.chilu-dev.json --message "private bootstrap ${GITHUB_SHA}" > /dev/null 2>&1; then echo 'Private deploy did not complete; inspect the reserved Worker before any retry' >&2; exit 1; fi
+          printf '%s\n' 'Private Wrangler deploy returned successfully; running post-deploy checks.' >> "$GITHUB_STEP_SUMMARY"
+          if ! BOOTSTRAP_PHASE=verify-deployed node "$RUNNER_TEMP/chilu-preflight.mjs" > /dev/null 2>&1; then echo 'Private deployment verification failed; stop and review manually' >&2; exit 1; fi
+          printf '%s\n' 'Private bootstrap verified, no routes and no database mutations. Re-pin the new identity independently before configuring auth or publishing.' >> "$GITHUB_STEP_SUMMARY"
       - name: Publish Worker without modifying the database
         if: inputs.operation == 'publish'
         env:
