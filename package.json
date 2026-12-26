@@ -12,7 +12,7 @@
     "typecheck": "tsc --noEmit",
     "start": "node server/local.ts",
     "dev": "pnpm build && pnpm start",
-    "test": "node --test tests/*.test.ts",
+    "test": "node --test tests/*.test.ts tests/chilu-deploy-workflow.test.mjs",
     "test:e2e": "playwright test",
     "backup": "node server/backup.ts",
     "check": "pnpm typecheck && pnpm test && pnpm build && pnpm test:e2e"

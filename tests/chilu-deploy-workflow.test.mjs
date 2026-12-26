@@ -1,0 +1,202 @@
+import {strict as assert} from 'node:assert';
+import {readFileSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import {test} from 'node:test';
+
+const wf = readFileSync(new URL('../.github/workflows/deploy-chilu-dev.yml', import.meta.url), 'utf8');
+const extract = marker => {
+  const start = "<<'" + marker + "'\n";
+  const end = '\n          ' + marker + '\n';
+  assert.equal(wf.split(start).length, 2, 'exactly one source here-doc: ' + marker);
+  assert.equal(wf.split(end).length, 2, 'exactly one closing marker: ' + marker);
+  return wf.split(start)[1].split(end)[0].replace(/^ {10}/gm, '');
+};
+const preflight = extract('CHILU_PREFLIGHT');
+const release = extract('CHILU_RELEASE');
+const app = preflight.match(/host = '([^']+)\.chilu\.dev', worker = '([^']+)'/)?.[2];
+assert.ok(['plot','tier-table'].includes(app));
+const isPlot = app === 'plot';
+const host = app + '.chilu.dev';
+const account = 'b'.repeat(32);
+const db = '12345678-1234-1234-1234-123456789012';
+const zone = 'f'.repeat(32);
+const wid = 'c'.repeat(32);
+const domainId = 'd'.repeat(32);
+const env = {
+  DESTINATION_ACCOUNT_ID:account, EXPECTED_ACCOUNT_ID:account, DESTINATION_STORAGE_ID:db,
+  EXPECTED_STORAGE_ID:db, EXPECTED_D1_NAME:app+'-db', EXPECTED_WORKER_ID:'NEW',
+  CLOUDFLARE_API_TOKEN:'MOCK-NOT-A-REAL-TOKEN', RELEASE_OPERATION:'preflight',
+  PLOT_WORKSPACE_ID:'workspace', EXPECTED_WORKSPACE_ID:'workspace',
+};
+const z = {id:zone,name:'chilu.dev',status:'active',account:{id:account}};
+const domain = {id:domainId,hostname:host,service:app,environment:'production',zone_id:zone,zone_name:'chilu.dev',enabled:true,previews_enabled:false};
+const worker = {id:wid,name:app,references:{domains:[{id:domainId,hostname:host,zone_id:zone}],dispatch_namespace_outbounds:[],durable_objects:[],queues:[],workers:[]}};
+const bindings = {bindings:[{name:'DB',type:'d1',database_id:db},{name:'ASSETS',type:'assets'}]};
+const paginated = new Set(['zone','allZones','hostDomains','serviceDomains','workers','dns','wild']);
+const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
+const execute = new AsyncFunction('process','fetch','writeFileSync','readdirSync', preflight.replace(/^import .*;\n/,''));
+const executeRelease = new AsyncFunction('process','fetch','readFileSync','appendFileSync','crypto',release.replace(/^import .*;\n/,''));
+function context() {
+  return {e:{...env},answers:{zone:[structuredClone(z)],allZones:[structuredClone(z)],db:{uuid:db,name:env.EXPECTED_D1_NAME},
+    hostDomains:[],serviceDomains:[],workers:[],dns:[],wild:[],routes:[],settings:structuredClone(bindings),
+    subdomain:{enabled:false,previews_enabled:false}}, override:{},pending:false,extraMigration:false,missingWorkspace:false,querySuccess:true,blocked:false,requests:[]};
+}
+function existing(c) {
+  c.e.EXPECTED_WORKER_ID=wid;
+  c.answers.hostDomains=[structuredClone(domain)];
+  c.answers.serviceDomains=[structuredClone(domain)];
+  c.answers.workers=[structuredClone(worker)];
+}
+function keyFor(url) {
+  const p=url.pathname;
+  if(p.endsWith('/zones')) return url.searchParams.has('name')?'zone':'allZones';
+  if(p.endsWith('/workers/domains')) return url.searchParams.has('hostname')?'hostDomains':'serviceDomains';
+  if(p.endsWith('/workers/workers')) return 'workers';
+  if(p.endsWith('/dns_records')) return url.searchParams.get('name.exact')==='*.chilu.dev'?'wild':'dns';
+  if(p.endsWith('/workers/routes')) return 'routes';
+  if(p.endsWith('/settings')) return 'settings';
+  if(p.endsWith('/subdomain')) return 'subdomain';
+  if(p.endsWith('/query')) return 'query';
+  if(p.includes('/d1/database/')) return 'db';
+  assert.fail('Unexpected mock path: '+p);
+}
+async function attempt(change) {
+  const c=context();change?.(c);let cfg;
+  const fetch=async (path,init={})=>{
+    const url=new URL(path);
+    assert.equal(url.origin,'https://api.cloudflare.com');
+    const k=keyFor(url); c.requests.push(k);
+    let result=c.answers[k];
+    if(k==='query'){
+      assert.equal(init.method,'POST');
+      const q=JSON.parse(init.body);
+      assert.ok(['SELECT name FROM d1_migrations','SELECT id FROM workspaces WHERE id = ?'].includes(q.sql),'only fixed SELECT queries permitted');
+      const rows=q.sql.includes('workspaces')?(c.missingWorkspace?[]:[{id:'workspace'}]):c.pending?[]:c.extraMigration?[{name:'0001.sql'},{name:'foreign.sql'}]:[{name:'0001.sql'}];
+      result=[{success:c.querySuccess,results:rows}];
+    }else assert.ok(init.method===undefined || init.method==='GET');
+    let body={success:!c.blocked,errors:[],result};
+    if(paginated.has(k)) body.result_info={page:1,count:result.length,per_page:100,total_count:result.length,total_pages:result.length?1:0};
+    if(c.override[k]) body=c.override[k](body);
+    return {ok:!c.blocked,status:c.blocked?403:200,json:async()=>body};
+  };
+  const action=()=>execute({env:c.e},fetch,(path,value)=>{assert.equal(path,'wrangler.chilu-dev.json');cfg=JSON.parse(value)},()=>['0001.sql']);
+  return {c,action,config:()=>cfg};
+}
+async function allow(name, change) {
+  await test(name, async()=>{const a=await attempt(change);await a.action();assert.equal(a.config().d1_databases[0].database_id,db);assert.equal(a.config().routes[0].pattern,host);assert.equal(a.config().workers_dev,false);assert.ok(a.c.requests.includes('hostDomains')&&a.c.requests.includes('serviceDomains'));});
+}
+async function deny(name, change) {
+  await test(name,async()=>{const a=await attempt(change);await assert.rejects(a.action());assert.equal(a.config(),undefined,'no deploy config on failed check');});
+}
+await allow('new independently verified destination',()=>{});
+await allow('existing identity, bindings, aliases and previews verified',existing);
+await allow('publish with exact applied schema and workspace',c=>c.e.RELEASE_OPERATION='publish');
+await deny('missing account pin',c=>delete c.e.EXPECTED_ACCOUNT_ID);
+await deny('wrong storage pin',c=>c.e.EXPECTED_STORAGE_ID='wrong');
+await deny('wrong database API name',c=>c.answers.db.name='wrong-app');
+await deny('old account',c=>c.e.DESTINATION_ACCOUNT_ID=c.e.EXPECTED_ACCOUNT_ID='e8e79c1a939bb7254e5f5f210626ddef');
+await deny('missing token',c=>delete c.e.CLOUDFLARE_API_TOKEN);
+await deny('HTTP 403',c=>c.blocked=true);
+await deny('truthy non-boolean API success',c=>c.override.zone=b=>({...b,success:'true'}));
+await deny('API errors even with success true',c=>c.override.zone=b=>({...b,errors:[{code:1}]}));
+await deny('missing errors field',c=>c.override.zone=b=>{delete b.errors;return b;});
+await deny('null list result',c=>c.override.zone=b=>({...b,result:null}));
+await deny('wrong zone account',c=>c.answers.zone[0].account.id='wrong');
+for(const field of ['page','count','total_count','per_page','total_pages']) {
+  await deny('missing pagination '+field,c=>c.override.hostDomains=b=>{delete b.result_info[field];return b});
+}
+await deny('second page',c=>c.override.hostDomains=b=>({...b,result_info:{...b.result_info,page:2}}));
+await deny('truncated page',c=>c.override.hostDomains=b=>({...b,result_info:{...b.result_info,total_count:1}}));
+await deny('more pages',c=>c.override.hostDomains=b=>({...b,result_info:{...b.result_info,total_pages:2}}));
+await deny('count mismatch',c=>c.override.hostDomains=b=>({...b,result_info:{...b.result_info,count:1}}));
+await deny('next cursor',c=>c.override.hostDomains=b=>({...b,result_info:{...b.result_info,cursor:'next'}}));
+await deny('previous cursor',c=>c.override.dns=b=>({...b,result_info:{...b.result_info,prev_cursor:'prev'}}));
+await deny('entire pagination missing',c=>c.override.workers=b=>{delete b.result_info;return b});
+await deny('existing Worker without a pin',c=>{existing(c);delete c.e.EXPECTED_WORKER_ID;});
+await deny('expected NEW but existing name',c=>{existing(c);c.e.EXPECTED_WORKER_ID='NEW';});
+await deny('existing identity pin mismatch',c=>{existing(c);c.e.EXPECTED_WORKER_ID='a'.repeat(32)});
+await deny('worker name inventory missing',c=>c.answers.workers=[{id:wid}]);
+await deny('duplicate worker names',c=>{existing(c);c.answers.workers.push({...worker,id:'a'.repeat(32)})});
+await deny('host belongs to different service',c=>{existing(c);c.answers.hostDomains[0].service='other'});
+await deny('additional service custom domain alias',c=>{existing(c);c.answers.serviceDomains.push({...domain,hostname:'legacy.chilu.dev',id:'a'.repeat(32)})});
+await deny('hostname/service IDs differ',c=>{existing(c);c.answers.serviceDomains[0].id='a'.repeat(32)});
+await deny('service domain list missing host',c=>{existing(c);c.answers.serviceDomains=[]});
+await deny('domain enabled is missing',c=>{existing(c);delete c.answers.hostDomains[0].enabled});
+await deny('domain enabled string',c=>{existing(c);c.answers.hostDomains[0].enabled='true'});
+await deny('domain disabled',c=>{existing(c);c.answers.hostDomains[0].enabled=false});
+await deny('another environment',c=>{existing(c);c.answers.hostDomains[0].environment='preview'});
+await deny('domain preview enabled',c=>{existing(c);c.answers.hostDomains[0].previews_enabled=true});
+await deny('unexpected reference dependency',c=>{existing(c);c.answers.workers[0].references.workers=[{name:'foreign'}]});
+await deny('worker references missing',c=>{existing(c);delete c.answers.workers[0].references});
+await deny('existing wrong DB binding',c=>{existing(c);c.answers.settings.bindings[0].database_id='wrong'});
+await deny('existing ambiguous DB binding IDs',c=>{existing(c);c.answers.settings.bindings[0].id='other'});
+await deny('additional data binding',c=>{existing(c);c.answers.settings.bindings.push({name:'OTHER',type:'kv_namespace'})});
+await deny('workers.dev enabled',c=>{existing(c);c.answers.subdomain.enabled=true});
+await deny('previews unknown',c=>{existing(c);delete c.answers.subdomain.previews_enabled});
+await deny('extra account zone',c=>{existing(c);c.answers.allZones.push({...z,id:'a'.repeat(32),name:'other.dev'})});
+await deny('explicit DNS record',c=>c.answers.dns=[{name:host,type:'CNAME'}]);
+await deny('wildcard DNS',c=>c.answers.wild=[{name:'*.chilu.dev',type:'A'}]);
+await deny('foreign route intercepts target',c=>c.answers.routes=[{pattern:'https://*.chilu.dev/*',script:'foreign'}]);
+await deny('same Worker legacy ordinary route',c=>c.answers.routes=[{pattern:'legacy.chilu.dev/*',script:app}]);
+await deny('same Worker target ordinary route',c=>c.answers.routes=[{pattern:host+'/*',script:app}]);
+await deny('malformed route pattern',c=>c.answers.routes=[{pattern:'https://',script:'other'}]);
+await deny('explicit no-script exclusion intercepts target',c=>c.answers.routes=[{pattern:host+'/*',script:null}]);
+await deny('publish missing migration',c=>{c.e.RELEASE_OPERATION='publish';c.pending=true});
+await deny('publish unexpected extra migration',c=>{c.e.RELEASE_OPERATION='publish';c.extraMigration=true});
+await deny('publish query success not boolean',c=>{c.e.RELEASE_OPERATION='publish';c.querySuccess='true'});
+if(isPlot){
+  await deny('workspace pin missing',c=>delete c.e.EXPECTED_WORKSPACE_ID);
+  await deny('workspace pin mismatch',c=>c.e.EXPECTED_WORKSPACE_ID='another');
+  await deny('publish missing workspace',c=>{c.e.RELEASE_OPERATION='publish';c.missingWorkspace=true});
+}
+await test('actual workflow shell syntax / separated write operation guards',()=>{
+  const steps=[...wf.matchAll(/^ {6}- name: ([^\n]+)\n((?:^(?! {6}- )[^\n]*\n)*)/gm)].map(m=>({name:m[1],raw:m[2]}));
+  const get=name=>steps.find(s=>s.name.includes(name))?.raw;
+  const migrate=get('Record recovery'),publish=get('Publish Worker'),guard=get('Verify the destination'),verify=get('Verify published');
+  assert.match(wf,/default: preflight/);assert.match(guard,/cat > "\$RUNNER_TEMP\/chilu-preflight\.mjs"/);
+  assert.match(migrate,/if: inputs\.operation == 'migrate'/); assert.match(publish,/if: inputs\.operation == 'publish'/);
+  assert.match(verify,/if: inputs\.operation == 'publish'/);
+  assert.ok(migrate.indexOf('time-travel info')<migrate.indexOf('migrations apply'));
+  const driftGuard='node "$RUNNER_TEMP/chilu-preflight.mjs"';
+  assert.ok(migrate.lastIndexOf(driftGuard)>migrate.indexOf('time-travel info')&&migrate.lastIndexOf(driftGuard)<migrate.indexOf('migrations apply'));
+  assert.ok(publish.indexOf(driftGuard)>=0&&publish.indexOf(driftGuard)<publish.indexOf('deploy --config'));
+  assert.ok(!migrate.includes(' deploy ')&&!publish.includes('migrations apply')&&!wf.includes('time-travel restore'));
+  assert.ok(wf.indexOf('--dry-run')<wf.indexOf('Record recovery bookmark'));
+  for(const m of wf.matchAll(/^ {8}run: \|\n((?:^ {10}[^\n]*\n)+)/gm)){
+    const shell=m[1].replace(/^ {10}/gm,'');
+    const parsed=spawnSync('bash',['-n'],{input:shell,encoding:'utf8'});
+    assert.equal(parsed.status,0,parsed.stderr);
+  }
+});
+function releaseContext() {
+  const origin='https://'+host;
+  const ico=isPlot?'/assets/brand/plot-tab-dark-v3.png':'/favicon.svg',script='/assets/app.js';
+  const html='<html><title>'+app+'</title><link rel="icon" href="'+ico+'"><script type="module" src="'+script+'"></script>'+(isPlot?'<script src="/assets/brand/plot-favicon-v3.js"></script>':'')+'</html>';
+  return {origin,ico,script,html,live:html,badAsset:false,authEnabled:true,anonStatus:401,apiStatus:404,summary:''};
+}
+async function runRelease(change) {
+  const c=releaseContext();change?.(c);
+  const read=(path,encoding)=>path==='dist/index.html'?c.html:Buffer.from('valid-'+path);
+  const fetch=async (path,options)=>{
+    const u=new URL(path);assert.equal(u.origin,c.origin);
+    if(u.pathname==='/')return {ok:true,headers:new Headers({'content-type':'text/html'}),text:async()=>c.live};
+    if(u.pathname==='/auth/status')return {ok:true,headers:new Headers({'content-type':'application/json'}),json:async()=>({enabled:c.authEnabled})};
+    if(u.pathname==='/api/session')return {status:c.anonStatus};
+    if(u.pathname.startsWith('/api/boards/'))return {status:c.apiStatus,headers:new Headers({'content-type':'application/json'})};
+    const asset=Buffer.from(c.badAsset&&u.pathname===c.ico?'wrong bytes':'valid-dist'+u.pathname);
+    return {ok:true,arrayBuffer:async()=>asset};
+  };
+  await executeRelease({env:{GITHUB_STEP_SUMMARY:'mock-summary'}},fetch,read,(p,s)=>{assert.equal(p,'mock-summary');c.summary+=s},globalThis.crypto);
+  return c.summary;
+}
+await test('publish automated smoke runs against matching root, title, assets and favicon',async()=>{
+  const summary=await runRelease();assert.match(summary,/Automated checks passed/);
+  if(isPlot)assert.match(summary,/Final release NOT verified/);
+});
+await test('publish rejects wrong title',()=>assert.rejects(runRelease(c=>c.live=c.live.replace('<title>'+app+'</title>','<title>wrong</title>'))));
+await test('publish rejects wrong favicon link',()=>assert.rejects(runRelease(c=>c.live=c.live.replace(c.ico,'/wrong.svg'))));
+await test('publish rejects changed favicon bytes',()=>assert.rejects(runRelease(c=>c.badAsset=true)));
+if(isPlot){
+  await test('publish rejects non-boolean enabled auth',()=>assert.rejects(runRelease(c=>c.authEnabled='true')));
+  await test('publish rejects anonymous API access',()=>assert.rejects(runRelease(c=>c.anonStatus=200)));
+}else await test('publish rejects broken non-mutating D1 API read',()=>assert.rejects(runRelease(c=>c.apiStatus=500)));
