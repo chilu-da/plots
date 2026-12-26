@@ -121,6 +121,32 @@ async function allow(name, change) {
 async function deny(name, change) {
   await test(name,async()=>{const a=await attempt(change);await assert.rejects(a.action());assert.equal(a.config(),undefined,'no deploy config on failed check');});
 }
+
+// Exact sanitized response shapes from the destination account; no record contents are logged.
+const inventory = b => ({...b,errors:null,messages:null,result_info:{page:1,per_page:100,count:b.result.length,total_count:b.result.length}});
+const domains = b => ({...inventory(b),result_info:{page:1,per_page:b.result.length,count:b.result.length,total_count:b.result.length}});
+await allow('observed fourteen-worker and zero-domain API envelopes',c=>{
+  c.answers.workers=Array.from({length:14},(_,i)=>({id:String(i+1).padStart(32,'0'),name:'other-'+i}));
+  c.override.workers=inventory;c.override.hostDomains=domains;c.override.serviceDomains=domains;
+});
+await allow('new API envelope preserves existing domain and Worker pins',c=>{existing(c);c.override.workers=inventory;c.override.hostDomains=domains;c.override.serviceDomains=domains;});
+for (const key of ['zone','db','dns','wild','routes']) await deny('null Workers envelope forbidden at '+key,c=>c.override[key]=b=>({...b,errors:null,messages:null}));
+for (const alter of [
+  b=>({...b,success:false}), b=>({...b,errors:[{code:1}]}), b=>({...b,messages:['warning']}),
+  b=>{delete b.errors;return b}, b=>{delete b.messages;return b}, b=>{delete b.result;return b},
+  b=>({...b,result:null}), b=>{delete b.result_info;return b},
+  b=>({...b,result_info:{...b.result_info,next_page_token:'more'}}),
+  b=>({...b,result_info:{...b.result_info,next_page_token:null}}),
+  b=>({...b,result_info:{...b.result_info,has_more:true}}),
+  b=>({...b,result_info:Object.assign([],{...b.result_info})}),
+  b=>({...b,result_info:{...b.result_info,page:2}}), b=>({...b,result_info:{...b.result_info,per_page:-1}}),
+  b=>({...b,result_info:{...b.result_info,total_pages:null}}), b=>({...b,result_info:{...b.result_info,total_pages:2}}),
+  b=>({...b,result_info:{...b.result_info,total_count:1}}), b=>({...b,result_info:{...b.result_info,count:1}}),
+  b=>({...b,result_info:{...b.result_info,next_cursor:'next'}}), b=>({...b,result_info:{...b.result_info,cursors:{after:'next'}}}),
+]) await deny('reject corrupted Workers-domain observation '+String(alter),c=>c.override.hostDomains=b=>alter(domains(b)));
+await deny('zero per_page never accepted for a nonempty domain list',c=>{existing(c);c.override.hostDomains=b=>{b=domains(b);b.result_info.per_page=0;return b}});
+await deny('Workers inventory did not report zero per_page',c=>c.override.workers=b=>({...inventory(b),result_info:{page:1,per_page:0,count:0,total_count:0}}));
+
 await allow('new independently verified destination',()=>{});
 await allow('existing identity, bindings, aliases and previews verified',existing);
 await allow('publish from pinned private deployment with exact auth, schema and workspace',publishReady);

@@ -71,15 +71,29 @@ jobs:
           const request = async (path, init = {}, listing = 'none') => {
             const response = await fetch('https://api.cloudflare.com/client/v4' + path, { ...init, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token } });
             const data = await response.json().catch(() => null);
-            if (response.ok !== true || data?.success !== true || !Array.isArray(data.errors) || data.errors.length !== 0 || !Object.hasOwn(data, 'result')) throw new Error('Cloudflare preflight failed (HTTP ' + response.status + ') at ' + path);
+            // Only these two Workers GET list endpoints have the alternate envelope verified in production.
+            const resourcePath = path.split('?')[0];
+            const listBase = '/accounts/' + account + '/workers/';
+            const workersList = listing === 'paged' && (init.method === undefined || init.method === 'GET') &&
+              (resourcePath === listBase + 'domains' || resourcePath === listBase + 'workers');
+            const nullEnvelope = workersList && data?.errors === null && data?.messages === null;
+            const clean = Array.isArray(data?.errors) && data.errors.length === 0;
+            if (response.ok !== true || data?.success !== true || !(clean || nullEnvelope) || !Object.hasOwn(data, 'result')) throw new Error('Cloudflare preflight failed (HTTP ' + response.status + ') at ' + path);
             if (listing !== 'none' && !Array.isArray(data.result)) throw new Error('Unexpected list result at ' + path);
             // Page-number metadata is required for paginated endpoints. Routes are documented as unpaginated.
             const i = data.result_info;
+            if (nullEnvelope) {
+              const allowed = new Set(['page','count','total_count','per_page','total_pages']);
+              if (!i || typeof i !== 'object' || Array.isArray(i) || Object.keys(i).some(k => !allowed.has(k)))
+                throw new Error('Unexpected Workers pagination metadata at ' + path);
+            }
             if (listing === 'paged' || i !== undefined) {
               const n = data.result?.length;
               if (!Array.isArray(data.result) || !i || i.page !== 1 || i.count !== n || i.total_count !== n ||
-                !Number.isSafeInteger(i.per_page) || i.per_page < Math.max(n, 1) ||
-                !(i.total_pages === 1 || (n === 0 && i.total_pages === 0)) ||
+                !Number.isSafeInteger(i.per_page) || (i.per_page < Math.max(n, 1) && !(nullEnvelope && resourcePath === listBase + 'domains' && n === 0 && i.per_page === 0)) ||
+                !(i.total_pages === 1 || (n === 0 && i.total_pages === 0) || (nullEnvelope && !Object.hasOwn(i, 'total_pages'))) ||
+                (i.next_cursor !== undefined && i.next_cursor !== null && i.next_cursor !== '') ||
+                (i.cursors !== undefined && i.cursors !== null) ||
                 (i.cursor !== undefined && i.cursor !== null && i.cursor !== '') ||
                 (i.prev_cursor !== undefined && i.prev_cursor !== null && i.prev_cursor !== ''))
                 throw new Error('Incomplete or ambiguous preflight listing: ' + path);
