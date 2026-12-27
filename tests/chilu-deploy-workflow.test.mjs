@@ -23,6 +23,7 @@ const db = 'f68b22ee-6e6c-4b46-9fd3-6ed3d4b7b1af';
 const zone = 'acf425b3fd4eca77ab7871dc6b473ad7';
 const wid = '1e736eb3537549fdbf498b2fbe8ccb59';
 const domainId = 'b6b455be8ee6a6e65a5302e98c425856df983437';
+const dnsId='f6fa314fb2e784d8d6a12fa2e9d8b828';
 const env = {
   DESTINATION_ACCOUNT_ID:account, EXPECTED_ACCOUNT_ID:account, DESTINATION_STORAGE_ID:db,
   EXPECTED_STORAGE_ID:db, EXPECTED_D1_NAME:app+'-db', EXPECTED_WORKER_ID:'NEW',
@@ -37,7 +38,15 @@ const privateWorker = {id:wid,name:app,deployed_on:null,subdomain:{enabled:false
   references:{domains:[],dispatch_namespace_outbounds:[],durable_objects:[],queues:[],workers:[]}};
 const paginated = new Set(['zone','allZones','hostDomains','serviceDomains','workers','dns','wild']);
 const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
-const execute = new AsyncFunction('process','fetch','writeFileSync','readdirSync','createHash', preflight.replace(/^import .*;\n/gm,''));
+// Keep the provider's opaque key undisclosed. Specialize exactly the observed
+// key-set fingerprint to a synthetic key for local mock fixtures, preserving
+// the comparison/negative cases and independently asserting the real pin.
+const observedMetaPin='1450b2c47da500eb236b1af62f412dcd2dd5e09f52fbf011eeaa72b489b434b2';
+const fixtureKey='mock_provider_metadata';
+assert.equal(preflight.split(observedMetaPin).length,2);
+const mockMetaPin=createHash('sha256').update(JSON.stringify([fixtureKey]),'utf8').digest('hex');
+const mockPreflight=preflight.replace(observedMetaPin,mockMetaPin);
+const execute = new AsyncFunction('process','fetch','writeFileSync','readdirSync','createHash', mockPreflight.replace(/^import .*;\n/gm,''));
 const executeRelease = new AsyncFunction('process','fetch','readFileSync','appendFileSync','crypto',release.replace(/^import .*;\n/,''));
 function context() {
   return {e:{...env},answers:{zone:[structuredClone(z)],allZones:[structuredClone(z)],db:{uuid:db,name:env.EXPECTED_D1_NAME},
@@ -58,6 +67,7 @@ function keyFor(url) {
   if(p.endsWith('/workers/workers/plot')) return 'directWorker';
   if(p.endsWith('/workers/domains/'+domainId)) return 'directDomain';
   if(p.endsWith('/dns_records')) return url.searchParams.get('name.exact')==='*.chilu.dev'?'wild':'dns';
+  if(p.endsWith('/dns_records/'+dnsId)) return 'directDns';
   if(p.endsWith('/workers/routes')) return 'routes';
   if(p.endsWith('/settings')) return 'settings';
   if(p.endsWith('/subdomain')) return 'subdomain';
@@ -154,8 +164,7 @@ await allow('existing identity, bindings, aliases and previews verified',existin
 await allow('publish from pinned private deployment with exact auth, schema and workspace',publishReady);
 
 // Existing production custom domain update is separate from first publish.
-const dnsId='f6fa314fb2e784d8d6a12fa2e9d8b828';
-const managedDns={id:dnsId,name:host,type:'AAAA',content:'100::',proxied:true,ttl:1,meta:{}};
+const managedDns={id:dnsId,name:host,type:'AAAA',content:'100::',proxied:true,proxiable:true,ttl:1,meta:{read_only:true,[fixtureKey]:'synthetic'}};
 function updateReady(c,op='update') {
   publishReady(c);
   existing(c);
@@ -165,11 +174,12 @@ function updateReady(c,op='update') {
   c.answers.directDomain=structuredClone(domain);
   c.answers.directWorker=structuredClone(c.answers.workers[0]);
   c.answers.dns=[structuredClone(managedDns)];
+  c.answers.directDns=structuredClone(managedDns);
 }
 for(const op of ['update-check','update']) await test('existing Plot '+op+' requires exact direct domain, Worker, pinned managed DNS, auth and schema',async()=>{
   const a=await attempt(c=>updateReady(c,op));
   await a.action(); assert.equal(a.c.creates,0);
-  assert.ok(a.c.requests.includes('directDomain')&&a.c.requests.includes('directWorker')&&a.c.requests.includes('query'));
+  assert.ok(a.c.requests.includes('directDomain')&&a.c.requests.includes('directWorker')&&a.c.requests.includes('directDns')&&a.c.requests.includes('query'));
   assert.deepEqual(a.config().routes,[{pattern:host,custom_domain:true}]);
   assert.equal(a.config().account_id,account);assert.equal(a.config().d1_databases[0].database_id,db);
   assert.equal(a.config().workers_dev,false);assert.equal(a.config().preview_urls,false);
@@ -205,6 +215,17 @@ for(const [label,change] of [
   ['DNS not proxied',c=>c.answers.dns[0].proxied=false],
   ['DNS ttl changed',c=>c.answers.dns[0].ttl=60],
   ['DNS metadata changed',c=>c.answers.dns[0].meta={managed_by_apps:true}],
+  ['DNS read-only flag false',c=>c.answers.dns[0].meta.read_only=false],
+  ['DNS read-only flag not boolean',c=>c.answers.dns[0].meta.read_only='true'],
+  ['DNS metadata extra unknown key',c=>c.answers.dns[0].meta.unexpected=true],
+  ['DNS metadata unknown key replaced',c=>c.answers.dns[0].meta={read_only:true,foreign:true}],
+  ['DNS not proxiable',c=>c.answers.dns[0].proxiable=false],
+  ['direct DNS record changed',c=>c.answers.directDns.id='another'],
+  ['direct DNS content changed',c=>c.answers.directDns.content='2001:db8::1'],
+  ['direct DNS metadata unknown value differs',c=>c.answers.directDns.meta[fixtureKey]='different'],
+  ['DNS opaque metadata complex value',c=>{c.answers.dns[0].meta[fixtureKey]={unexpected:true};c.answers.directDns.meta[fixtureKey]={unexpected:true};}],
+  ['DNS metadata type differs',c=>{c.answers.dns[0].meta[fixtureKey]='1';c.answers.directDns.meta[fixtureKey]=1;}],
+  ['direct DNS read-only flag false',c=>c.answers.directDns.meta.read_only=false],
   ['DNS metadata missing',c=>delete c.answers.dns[0].meta],
   ['auth missing',c=>c.answers.settings.bindings=c.answers.settings.bindings.filter(b=>b.name!=='GITHUB_LOGIN_CLIENT_SECRET')],
   ['auth pin mismatched',c=>c.e.EXPECTED_GITHUB_OWNER_ID_SHA256='a'.repeat(64)],
@@ -214,6 +235,7 @@ for(const [label,change] of [
 ]) await deny('existing Plot update rejects '+label,c=>{updateReady(c);change(c);});
 await deny('first publish remains private-only even with pinned managed DNS',c=>updateReady(c,'publish'));
 await deny('ordinary preflight does not accept managed DNS implicitly',c=>updateReady(c,'preflight'));
+await allow('DNS direct metadata canonicalizes key ordering without revealing opaque values',c=>{updateReady(c); c.answers.directDns.meta={[fixtureKey]:'synthetic',read_only:true};});
 
 await test('explicit update step only deploys once and verifies same routed identity before and after',()=>{
   const step=wf.split('      - name: Update pinned existing Plot without database mutations\n')[1].split('      - name:')[0];

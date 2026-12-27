@@ -240,12 +240,37 @@ jobs:
             // Observed in read-only runs 52035983570 and 52036231115, and verified
             // against the already-active custom-domain API and Worker in the dashboard.
             // No additional, drifted or ordinary user DNS records are accepted.
-            const record = dns[0];
-            if (dns.length !== 1 || record?.id !== 'f6fa314fb2e784d8d6a12fa2e9d8b828' ||
-                record.name !== host || record.type !== 'AAAA' || record.content !== '100::' ||
-                record.proxied !== true || record.ttl !== 1 || !record.meta || typeof record.meta !== 'object' ||
-                Array.isArray(record.meta) || Object.keys(record.meta).length !== 0)
+            const dnsId = 'f6fa314fb2e784d8d6a12fa2e9d8b828';
+            const validManaged = record => {
+              if (record?.id !== dnsId || record.name !== host || record.type !== 'AAAA' ||
+                  record.content !== '100::' || record.proxied !== true || record.proxiable !== true ||
+                  record.ttl !== 1 || !record.meta || typeof record.meta !== 'object' ||
+                  Array.isArray(record.meta) || record.meta.read_only !== true)
+                return false;
+              const keys = Object.keys(record.meta).sort();
+              // Provider-controlled metadata observed in diagnostic 52037107488:
+              // read_only=true and precisely one additional opaque, fixed-name key.
+              // Match the key-set fingerprint without exposing its name or value.
+              const opaque = keys.find(k => k !== 'read_only');
+              const value = record.meta[opaque];
+              const scalar = value === null || typeof value === 'boolean' || typeof value === 'string' ||
+                (typeof value === 'number' && Number.isFinite(value));
+              return keys.length === 2 && keys.includes('read_only') && scalar &&
+                !['dead_glue','is_glue','shadowed_by','shadowed_records_count'].includes(opaque) &&
+                createHash('sha256').update(JSON.stringify(keys.filter(k => k !== 'read_only')), 'utf8').digest('hex') ===
+                  '1450b2c47da500eb236b1af62f412dcd2dd5e09f52fbf011eeaa72b489b434b2';
+            };
+            const canonical = value => {
+              if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
+              if (value !== null && typeof value === 'object')
+                return '{' + Object.keys(value).sort().map(k => JSON.stringify(k) + ':' + canonical(value[k])).join(',') + '}';
+              return JSON.stringify(value);
+            };
+            if (dns.length !== 1 || !validManaged(dns[0]))
               throw new Error('The independently pinned managed DNS placeholder differs; no DNS changes allowed');
+            const directDns = await request('/zones/' + zoneId + '/dns_records/' + dnsId);
+            if (!validManaged(directDns) || canonical(dns[0].meta) !== canonical(directDns.meta))
+              throw new Error('Direct DNS identity and read-only provider metadata do not match the pinned list record');
           } else if (!Array.isArray(dns) || dns.length !== 0) throw new Error('An explicit DNS record exists. Stop for human DNS and custom-domain ownership review; never replace it automatically');
           if (!domains.length) {
             const wildcard = await paged('/zones/' + zoneId + '/dns_records?name.exact=' + encodeURIComponent('*.chilu.dev') + '&per_page=100');
