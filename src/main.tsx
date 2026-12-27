@@ -61,6 +61,8 @@ import {
 } from './collaboration'
 
 import { projectHref, scopedPath, sharedRoute, projectSettingsBackHref } from './shared-route'
+import { folderScopeOf } from '../shared/model'
+import { folderSuffix } from './folder-tree'
 
 applyTheme()
 const nav = { projects: 'プロジェクト', files: 'ファイル', tasks: 'タスク', notes: 'メモ' }
@@ -150,7 +152,7 @@ function Page({ d, hash, shared }: { d: Data; hash: string; shared?: SharedFrame
   const [path, query] = hash.split('?')
   const params = new URLSearchParams(query)
   const selected = params.get('select') || ''
-  const [, area, id, tab = 'overview', sub] = path.split('/')
+  const [, area, id, tab = 'overview', sub, detail] = path.split('/')
   const p = area === 'p' ? available(d).find((i) => i.id === id && i.kind === 'project') : undefined
   if (area === 'p' && !p)
     return (
@@ -186,20 +188,53 @@ function Page({ d, hash, shared }: { d: Data; hash: string; shared?: SharedFrame
       />
     )
   const section = p ? tab : area
-  const folderId = p ? sub : id
+  const noteFolderPath = section === 'notes' && (p ? sub === 'folder' : id === 'folder')
+  const requestedFolder = noteFolderPath
+    ? p
+      ? detail
+      : tab
+    : section === 'files' || section === 'tasks'
+      ? p
+        ? sub
+        : id
+      : undefined
+  const scope = section === 'notes' ? 'note' : section === 'tasks' ? 'task' : 'file'
+  // Legacy direct task-selection links still reveal a task after it is filed.
+  const selectedTask =
+    section === 'tasks' && !requestedFolder && selected
+      ? available(d).find((i) => i.id === selected && i.kind === 'task' && (!p || i.project === p.id))
+      : undefined
+  const folderId = requestedFolder || selectedTask?.parent
   const folder = folderId
-    ? available(d).find((i) => i.id === folderId && i.kind === 'folder' && (!p || i.project === p.id))
+    ? available(d).find(
+        (i) =>
+          i.id === folderId &&
+          folderScopeOf(i) === scope &&
+          (!p || i.project === p.id) &&
+          (section !== 'tasks' || !!p || !i.project || !!selectedTask),
+      )
     : undefined
+  const fromAll = !shared && params.get('from') === 'all'
+  const folderRoot = p ? projectHref(p.id, '/' + section) : '#/' + section
+  const missingFolder = (
+    <Empty>
+      フォルダが見つかりません。<a href={folderRoot}>一覧に戻る</a>
+    </Empty>
+  )
   return (
     <>
       {!p && ['files', 'tasks'].includes(section) && (
         <Heading title={nav[section as keyof typeof nav]} />
       )}
       {section === 'tasks' ? (
-        <Tasks d={d} p={p} selected={selected} />
+        folderId && !folder ? (
+          missingFolder
+        ) : (
+          <Tasks d={d} p={p} folder={folder} selected={selected} fromAll={fromAll} />
+        )
       ) : section === 'files' ? (
         folderId && !folder ? (
-          <Empty>フォルダが見つかりません</Empty>
+          missingFolder
         ) : (
           <Files
             d={d}
@@ -207,6 +242,17 @@ function Page({ d, hash, shared }: { d: Data; hash: string; shared?: SharedFrame
             folder={folder}
             selected={selected}
             previewId={params.get('preview') || ''}
+          />
+        )
+      ) : noteFolderPath ? (
+        !folder ? (
+          missingFolder
+        ) : (
+          <Notes
+            d={d}
+            p={p || available(d).find((i) => i.kind === 'project' && i.id === folder.project)}
+            folder={folder}
+            fromAll={fromAll || !p}
           />
         )
       ) : p ? (
@@ -375,7 +421,7 @@ function App({ d, shared }: { d?: Data; shared?: SharedFrame }) {
   const project =
     here === 'p' ? available(d).find((i) => i.kind === 'project' && i.id === id) : undefined
   const selectedNote = new URLSearchParams(hash.split('?')[1]).get('select')
-  const noteFrame = !!project && child === 'notes' && !!(sub || selectedNote)
+  const noteFrame = !!project && child === 'notes' && sub !== 'folder' && !!(sub || selectedNote)
   const note = noteFrame
     ? available(d).find((i) => i.kind === 'note' && i.project === id && i.id === (sub || selectedNote))
     : undefined
@@ -414,10 +460,19 @@ function App({ d, shared }: { d?: Data; shared?: SharedFrame }) {
             <Icon
               label="メモ一覧に戻る"
               onClick={() => {
+                const from = new URLSearchParams(hash.split('?')[1]).get('from')
+                const parent = note?.parent
+                  ? available(d).find(
+                      (i) => i.id === note.parent && folderScopeOf(i) === 'note' && i.project === id,
+                    )
+                  : undefined
                 location.hash =
-                  !shared && new URLSearchParams(hash.split('?')[1]).get('from') === 'all'
+                  !shared && from === 'all'
                     ? '#/notes'
-                    : projectHref(id, '/notes')
+                    : parent
+                      ? projectHref(id, folderSuffix('note', parent.id)) +
+                        (!shared && from === 'folder-all' ? '?from=all' : '')
+                      : projectHref(id, '/notes')
               }}
             >
               <CaretLeft size={22} />

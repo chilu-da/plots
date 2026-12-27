@@ -9,6 +9,7 @@ import {
   CHUNK,
   digest,
   editSchema,
+  folderScopeOf,
   idSchema,
   uid,
   visible,
@@ -226,7 +227,7 @@ async function validateFileUpload(a: Access, edit: Edit) {
   } else if (edit.base !== 0) fail(409, 'ファイルが変更されています。')
   if (d.parent) {
     const folder = await item(a, d.parent)
-    if (folder.kind !== 'folder' || folder.project !== a.project.id) unavailable()
+    if (folderScopeOf(folder) !== 'file' || folder.project !== a.project.id) unavailable()
   }
 }
 export function collaboration<E extends object>(

@@ -12,7 +12,7 @@ main[data-frame='note'] {
   align-items: center;
 }
 .note-list-head {
-  grid-template-columns: minmax(0, 1fr) 110px 180px 120px;
+  grid-template-columns: minmax(0, 1fr) 110px 180px 156px;
   color: var(--muted-foreground);
   font-size: 0.85rem;
   padding: 12px 12px 8px;
@@ -46,7 +46,7 @@ main[data-frame='note'] {
   flex-shrink: 0;
 }
 .note-file-row .actions {
-  width: 112px;
+  width: 148px;
   flex-shrink: 0;
 }
 .note-formats {
@@ -282,5 +282,17 @@ main[data-frame='note'] {
 @media (max-width: 350px) {
   .note-formats {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 460px) {
+  .note-file-row {
+    flex-wrap: wrap;
+  }
+  .note-file-link {
+    flex-basis: 100%;
+  }
+  .note-file-row .actions {
+    margin-inline-start: auto;
   }
 }

@@ -76,6 +76,29 @@ export const linkedDriveFile = (i: {
 }) => i.kind === 'file' && i.provider === 'drive' && !!i.target && !i.hash
 const coord = z.number().finite().min(-1000000).max(1000000)
 const dimension = z.number().min(48).max(6000)
+export const folderScopeSchema = z.enum(['file', 'note', 'task'])
+export type FolderScope = z.infer<typeof folderScopeSchema>
+type FolderItem = {
+  kind: string
+  folderScope?: FolderScope
+  noteFormat?: string
+  board?: string
+  shape?: string
+  purged?: boolean
+}
+// Folders without a scope are the existing file folders. Do not rewrite them.
+export function folderScopeOf(i: FolderItem): FolderScope | undefined {
+  if (i.kind !== 'folder' || i.purged) return
+  if (i.folderScope === undefined) return 'file'
+  if (i.folderScope === 'file' || i.folderScope === 'task' || i.folderScope === 'note')
+    return i.folderScope
+}
+export function folderScopeFor(i: FolderItem): FolderScope | undefined {
+  if (i.purged || (i.kind !== 'folder' && i.folderScope !== undefined)) return
+  if (i.kind === 'folder') return folderScopeOf(i)
+  if (i.kind === 'file' || i.kind === 'task') return i.kind
+  if (i.kind === 'note' && i.noteFormat && !i.board && !i.shape) return 'note'
+}
 export const schema = z
   .strictObject({
     id: idSchema,
@@ -97,6 +120,7 @@ export const schema = z
       .regex(/^#[0-9a-f]{6}$/i)
       .optional(),
     parent: idSchema.optional(),
+    folderScope: folderScopeSchema.optional(),
     state: z.enum(['未着手', '進行中', '保留', '完了']).optional(),
     priority: z.enum(['高', '中', '低']).optional(),
     due: z.iso.date().optional(),
@@ -150,7 +174,9 @@ export const schema = z
       return false
     if (i.kind !== 'note' && (i.noteFormat || i.noteContent !== undefined || i.board)) return false
     if (i.kind === 'project' && (i.project || i.parent)) return false
-    if (i.parent && !['file', 'folder'].includes(i.kind)) return false
+    if (i.folderScope !== undefined && i.kind !== 'folder') return false
+    if (i.kind === 'folder' && i.folderScope === 'note' && !i.project) return false
+    if (i.parent && !folderScopeFor(i)) return false
     if (i.kind === 'connection')
       return !!(i.project && i.provider && i.target && validService(i.provider, i.target))
     if (i.kind === 'file')
@@ -201,15 +227,87 @@ export async function digest(blob: Blob) {
     hash.update(new Uint8Array(await blob.slice(pos, pos + CHUNK).arrayBuffer()))
   return bytesToHex(hash.digest())
 }
+// Validate placement before queuing local edits or restoring an archive, including
+// ancestors. Deleted ancestors are allowed only by callers reconstructing history.
+export function folderPathValid(
+  item: Item,
+  byId: ReadonlyMap<string, Item>,
+  allowDeletedAncestors = false,
+) {
+  const scope = folderScopeFor(item)
+  const seen = new Set([item.id])
+  let parent = item.parent
+  for (let depth = 0; parent; depth++) {
+    if (!scope || depth >= 16 || seen.has(parent)) return false
+    seen.add(parent)
+    const folder = byId.get(parent)
+    if (
+      !folder ||
+      folderScopeOf(folder) !== scope ||
+      folder.project !== item.project ||
+      (!allowDeletedAncestors && folder.deleted)
+    )
+      return false
+    parent = folder.parent
+  }
+  return true
+}
+// A folder move must leave every descendant within the same depth limit.
+// Archive validation calls folderPathValid for every item instead.
+export function folderSubtreeFits(item: Item, byId: ReadonlyMap<string, Item>) {
+  const scope = folderScopeOf(item)
+  if (!scope || !item.parent) return true
+  if (!folderPathValid(item, byId)) return false
+  let depth = 0,
+    ancestor: string | undefined = item.parent
+  while (ancestor) {
+    depth++
+    ancestor = byId.get(ancestor)?.parent
+  }
+  const children = new Map<string, Item[]>()
+  for (const i of byId.values()) {
+    if (!i.parent) continue
+    const group = children.get(i.parent) || []
+    group.push(i)
+    children.set(i.parent, group)
+  }
+  const seen = new Set([item.id])
+  const queue: { id: string; depth: number }[] = [{ id: item.id, depth }]
+  for (let n = 0; n < queue.length; n++) {
+    for (const child of children.get(queue[n].id) || []) {
+      const childDepth = queue[n].depth + 1
+      if (
+        seen.has(child.id) ||
+        childDepth > 16 ||
+        folderScopeFor(child) !== scope ||
+        child.project !== item.project
+      )
+        return false
+      seen.add(child.id)
+      queue.push({ id: child.id, depth: childDepth })
+    }
+  }
+  return true
+}
 export function visible(item: Item, byId: Map<string, Item>) {
   const seen = new Set<string>()
   let here: Item | undefined = item
   while (here) {
     if (here.deleted || seen.has(here.id)) return false
     seen.add(here.id)
+    if (here.purged) return false
     const next: string | undefined = here.parent || here.board || here.project
     if (!next) return true
-    here = byId.get(next)
+    const parent = byId.get(next)
+    if (
+      here.parent &&
+      (!parent ||
+        parent.project !== here.project ||
+        !folderScopeFor(here) ||
+        folderScopeOf(parent) !== folderScopeFor(here))
+    )
+      return false
+    here = parent
   }
   return false
 }

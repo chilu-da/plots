@@ -10,9 +10,23 @@ import {
   Plus,
   CaretRight,
 } from '@phosphor-icons/react'
-import { noteFormats, uid, type Entry } from '../shared/model'
+import { noteFormats, uid, folderScopeOf, type Entry } from '../shared/model'
 import { editable, save, type Data } from './data'
-import { Actions, available, Button, date, Form, Input, link, Search, value, Remove } from './ui'
+import {
+  Actions,
+  available,
+  Button,
+  date,
+  Form,
+  Input,
+  link,
+  Search,
+  value,
+  Remove,
+  useFilter,
+} from './ui'
+import { CreateScopedFolder, FolderBreadcrumbs, FolderRows } from './folder-ui'
+import { folderLocation, inFolder } from './folder-tree'
 import { ProjectMark } from './project-appearance'
 import './notes.css'
 
@@ -59,46 +73,81 @@ function ProjectSelect({
     </div>
   )
 }
-export function Notes({ d, p }: { d: Data; p?: Entry }) {
+export function Notes({
+  d,
+  p,
+  folder,
+  fromAll = false,
+}: {
+  d: Data
+  p?: Entry
+  folder?: Entry
+  fromAll?: boolean
+}) {
   const [removing, remove] = useState<Entry[]>([])
   const [creating, create] = useState(false)
   const [format, choose] = useState<Format>('standard')
-  const [query, search] = useState('')
-  const [filter, setFilter] = useState('')
+  const [query, search] = useFilter('noteSearch:' + (folder?.id || p?.id || 'all'))
+  const [savedFilter, setFilter] = useFilter('notes-project-filter')
+  const filter = p || folder ? '' : savedFilter
   const [selected, select] = useState(p?.id || '')
   const projects = available(d).filter((i) => i.kind === 'project')
+  const projectScope = folder?.project ?? p?.id ?? (filter || undefined)
   const items = available(d).filter(
-    (i) => i.kind === 'note' && (!(p?.id || filter) || i.project === (p?.id || filter)),
+    (i) => i.kind === 'note' && (!projectScope || i.project === projectScope),
   )
-  const term = query.trim().toLowerCase()
-  const docs = items.filter(
+  const term = query.trim().normalize('NFKC').toLowerCase()
+  const matchesName = (i: Entry) =>
+    (i.name + ' ' + (d.map.get(i.project || '')?.name || ''))
+      .normalize('NFKC')
+      .toLowerCase()
+      .includes(term)
+  const folders = available(d).filter(
     (i) =>
-      i.noteFormat &&
-      (i.name + ' ' + (d.map.get(i.project || '')?.name || '')).toLowerCase().includes(term),
+      folderScopeOf(i) === 'note' &&
+      (!projectScope || i.project === projectScope) &&
+      inFolder(i, folder, d.map, !!term) &&
+      matchesName(i),
   )
-  const legacy = projects
-    .filter((proj) => (!p || proj.id === p.id) && (!filter || proj.id === filter))
+  const docs = items.filter((i) => i.noteFormat && inFolder(i, folder, d.map, !!term) && matchesName(i))
+  const legacy = (folder ? [] : projects)
+    .filter((proj) => !projectScope || proj.id === projectScope)
     .map((proj) => ({
       proj,
       notes: items.filter((i) => i.project === proj.id && !i.noteFormat && !i.board),
     }))
     .filter((r) => r.notes.length && ('既存ボード ' + r.proj.name).toLowerCase().includes(term))
-  const destination = (i: Entry) => link(i) + (p ? '' : '?from=all')
+  const destination = (i: Entry) =>
+    link(i) + (folder && fromAll ? '?from=folder-all' : !p ? '?from=all' : '')
   return (
     <section className="note-list">
       <div className={p ? 'resource-heading' : 'heading'}>
         {p ? <h2>メモ</h2> : <h1>メモ</h1>}
         {editable() && (
-          <Button
-            disabled={!projects.length}
-            onClick={() => {
-              choose('standard')
-              select(p?.id || filter || (projects.length === 1 ? projects[0].id : ''))
-              create(true)
-            }}
-          >
-            <Plus /> 新規作成
-          </Button>
+          <div className="tools">
+            <CreateScopedFolder
+              d={d}
+              p={p}
+              folder={folder}
+              scope="note"
+              defaultProject={filter}
+              after={(i) => {
+                if (!p && filter && i.project !== filter) setFilter(i.project || '')
+              }}
+            />
+            <Button
+              disabled={!projects.length}
+              onClick={() => {
+                choose('standard')
+                select(
+                  folder?.project || p?.id || filter || (projects.length === 1 ? projects[0].id : ''),
+                )
+                create(true)
+              }}
+            >
+              <Plus /> 新規作成
+            </Button>
+          </div>
         )}
       </div>
       {!projects.length && (
@@ -106,16 +155,20 @@ export function Notes({ d, p }: { d: Data; p?: Entry }) {
           先に<a href="#/projects">プロジェクト</a>を作成してください。
         </p>
       )}
+      <FolderBreadcrumbs d={d} p={p} folder={folder} scope="note" fromAll={fromAll} />
       <div className="note-list-tools">
         <Search label="メモを検索" value={query} change={search} />
-        {!p && <ProjectSelect projects={projects} selected={filter} change={setFilter} all />}
+        {!p && !folder && <ProjectSelect projects={projects} selected={filter} change={setFilter} all />}
       </div>
-      <div className="note-list-head">
-        <span>名前</span>
-        <span>形式</span>
-        <span>更新日時</span>
-        <span />
-      </div>
+      <FolderRows d={d} rows={folders} global={!p || fromAll} showLocation={!p || !!term} />
+      {(docs.length > 0 || legacy.length > 0) && (
+        <div className="note-list-head">
+          <span>名前</span>
+          <span>形式</span>
+          <span>更新日時</span>
+          <span />
+        </div>
+      )}
       {docs.map((i) => {
         const Mark = marks[i.noteFormat!]
         const project = d.map.get(i.project || '')
@@ -130,10 +183,10 @@ export function Notes({ d, p }: { d: Data; p?: Entry }) {
                 )}
                 <span className="note-name">
                   {i.name}
-                  {!p && project && (
+                  {(!p || !!term) && (
                     <span className="note-project">
-                      <ProjectMark item={project} size={13} />
-                      {project.name}
+                      {!p && project && <ProjectMark item={project} size={13} />}
+                      {folderLocation(i, d.map, !p)}
                     </span>
                   )}
                 </span>
@@ -174,7 +227,7 @@ export function Notes({ d, p }: { d: Data; p?: Entry }) {
           <CaretRight />
         </div>
       ))}
-      {!docs.length && !legacy.length && !!projects.length && (
+      {!docs.length && !legacy.length && !folders.length && !!projects.length && (
         <p>{query || filter ? '一致するメモはありません' : 'メモはありません'}</p>
       )}
       {!!removing.length && <Remove items={removing} close={() => remove([])} />}
@@ -190,6 +243,7 @@ export function Notes({ d, p }: { d: Data; p?: Entry }) {
               id: uid(),
               kind: 'note',
               project: project.id,
+              parent: folder?.id,
               name: value(f, 'name'),
               noteFormat: format,
               noteContent: '',
@@ -201,10 +255,12 @@ export function Notes({ d, p }: { d: Data; p?: Entry }) {
             名前
             <Input name="name" autoFocus required maxLength={255} pattern=".*\S.*" />
           </label>
-          <label>
-            所属プロジェクト
-            <ProjectSelect projects={projects} selected={selected} change={select} name="project" />
-          </label>
+          {!folder && (
+            <label>
+              所属プロジェクト
+              <ProjectSelect projects={projects} selected={selected} change={select} name="project" />
+            </label>
+          )}
           <fieldset className="note-formats">
             <legend>形式</legend>
             {(Object.keys(noteFormats) as Format[]).map((f) => {

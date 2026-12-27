@@ -28,7 +28,9 @@ import {
   useFilter,
 } from './ui'
 import { editable, isOwner, purgeTrash, save, type Data } from './data'
-import { kinds, visible, type Entry } from '../shared/model'
+import { kinds, visible, folderScopeOf, type Entry } from '../shared/model'
+import { CreateScopedFolder, FolderBreadcrumbs, FolderRows } from './folder-ui'
+import { folderLocation, inFolder } from './folder-tree'
 import { ProjectMark } from './project-appearance'
 import { taskSortColumns, taskSortFromString, sortTasks, type TaskSort } from './task-sort'
 
@@ -227,15 +229,37 @@ export function Overview({ d, i }: { d: Data; i: Entry }) {
     </>
   )
 }
-export function Tasks({ d, p, selected }: { d: Data; p?: Entry; selected: string }) {
+export function Tasks({
+  d,
+  p,
+  folder,
+  selected,
+  fromAll = false,
+}: {
+  d: Data
+  p?: Entry
+  folder?: Entry
+  selected: string
+  fromAll?: boolean
+}) {
   const [filter, set] = useFilter('tasks' + p?.id, 'すべて')
-  const [q, query] = useState('')
+  const [q, query] = useFilter('taskSearch:' + (folder?.id || p?.id || 'all'))
   const [sortValue, setSort] = useFilter('taskSort:' + (p?.id ?? 'all'))
   const sort = taskSortFromString(sortValue)
+  const searching = !!q.trim()
+  const aggregate = searching || filter !== 'すべて'
+  const folders = available(d).filter(
+    (i) =>
+      folderScopeOf(i) === 'task' &&
+      (!p || i.project === p.id) &&
+      inFolder(i, folder, d.map, searching) &&
+      matches(i, q),
+  )
   const rows = available(d).filter(
     (i) =>
       i.kind === 'task' &&
       (!p || i.project === p.id) &&
+      inFolder(i, folder, d.map, aggregate) &&
       matches(i, q) &&
       (filter === 'すべて' ||
         i.state === filter ||
@@ -251,10 +275,19 @@ export function Tasks({ d, p, selected }: { d: Data; p?: Entry; selected: string
             <option key={v}>{v}</option>
           ))}
         </select>
-        <div className="ml-auto">
-          <Create d={d} kind="task" label="タスクを追加" project={p?.id} />
+        <div className="tools ml-auto">
+          <CreateScopedFolder d={d} p={p} folder={folder} scope="task" />
+          <Create
+            d={d}
+            kind="task"
+            label="タスクを追加"
+            project={folder ? folder.project : p?.id}
+            parent={folder?.id}
+          />
         </div>
       </div>
+      <FolderBreadcrumbs d={d} p={p} folder={folder} scope="task" fromAll={fromAll} />
+      <FolderRows d={d} rows={folders} global={!p || fromAll} showLocation={!p || searching} />
       {rows.length ? (
         <div className="tasks" role="table" aria-label="タスク">
           <TaskSortHeader sort={sort} change={setSort} />
@@ -274,7 +307,7 @@ export function Tasks({ d, p, selected }: { d: Data; p?: Entry; selected: string
                 <div>
                   <span className={i.state === '完了' ? 'line-through' : ''}>{i.name}</span>
                   {i.body && <small className="whitespace-pre-wrap">{i.body}</small>}
-                  {!p && <small>{context(i, d)}</small>}
+                  {(!p || aggregate) && <small>{folderLocation(i, d.map, !p)}</small>}
                 </div>
               </div>
               <div role="cell">
@@ -293,11 +326,11 @@ export function Tasks({ d, p, selected }: { d: Data; p?: Entry; selected: string
             </div>
           ))}
         </div>
-      ) : (
+      ) : !folders.length ? (
         <Empty>
           {filter === 'すべて' && !q ? 'タスクはありません' : '条件に合うタスクはありません'}
         </Empty>
-      )}
+      ) : null}
     </>
   )
 }

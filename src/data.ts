@@ -5,6 +5,9 @@ import {
   CHUNK,
   content,
   digest,
+  folderPathValid,
+  folderScopeOf,
+  folderSubtreeFits,
   schema,
   uid,
   type Change,
@@ -183,6 +186,7 @@ export async function store(drafts: Draft[], files: { hash: string; blob: Blob }
   }
   const result = await db.transaction('rw', db.pending, db.records, db.files, async () => {
     const result: Entry[] = []
+    let byId: Map<string, Item> | undefined
     for (const d of drafts) {
       const { version = 0, modified, ...input } = d
       const parsed = schema.safeParse(input)
@@ -194,9 +198,33 @@ export async function store(drafts: Draft[], files: { hash: string; blob: Blob }
       const current = last ? last.base + 1 : (remote?.version ?? 0)
       if (current !== version)
         problem('この項目は変更されています。入力内容を控え、開き直してください。')
+      const old = last?.data ?? remote
+      if (old?.kind === 'folder' && folderScopeOf(old) !== folderScopeOf(data))
+        problem('フォルダの種類は変更できません。')
+      // Check local and queued ancestors before showing an optimistic move.
+      // The server independently checks authoritative state for every commit.
+      if (data.parent) {
+        if (!byId) {
+          const records = await db.records.toArray(),
+            queued = await db.pending.toArray()
+          byId = new Map(records.map((i) => [i.id, i]))
+          for (const q of queued) byId.set(q.data.id, q.data)
+        }
+        const keepDeletedParent = !!(
+          data.deleted &&
+          old &&
+          old.parent === data.parent &&
+          old.project === data.project
+        )
+        if (!folderPathValid(data, byId, keepDeletedParent))
+          problem('移動先のフォルダを確認してください。')
+        if (old?.kind === 'folder' && old.parent !== data.parent && !folderSubtreeFits(data, byId))
+          problem('フォルダの階層を確認してください。')
+      }
       const p: Pending = { data, time: Date.now(), base: version, op: uid() }
       if (data.hash && files.some((f) => f.hash === data.hash)) p.progress = 0
       await db.pending.add(p)
+      byId?.set(data.id, data)
       result.push(project(p))
     }
     await db.files.bulkPut(files.map(({ hash, blob }) => ({ hash, bytes: blob.size, mime: blob.type })))

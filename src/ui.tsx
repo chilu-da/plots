@@ -6,6 +6,7 @@ import {
   Star,
   Trash,
   PencilSimple,
+  FolderSimple,
   ArrowCounterClockwise,
   Plus,
   X,
@@ -17,7 +18,16 @@ import type { DraftReference } from './chat-mentions'
 import { Dialog, DialogContent, DialogTitle } from './components/ui/dialog'
 import { Input } from './components/ui/input'
 import { Textarea } from './components/ui/textarea'
-import { kinds, uid, visible, type Entry, type Item } from '../shared/model'
+import {
+  kinds,
+  uid,
+  visible,
+  folderScopeOf,
+  folderScopeFor,
+  type Entry,
+  type Item,
+} from '../shared/model'
+import { folderLocation, folderMoveTargets, folderSuffix } from './folder-tree'
 import { editable, isOwner, isShared, message, save, type Draft, type Data } from './data'
 export { Button, Input, Textarea }
 export const go = (path: string) => {
@@ -31,11 +41,12 @@ export const go = (path: string) => {
 export const link = (i: Item) => {
   if (i.kind === 'project') return projectHref(i.id)
   const base = i.project ? projectHref(i.project, '/') : '#/'
-  if (i.kind === 'folder') return base + 'files/' + i.id
+  if (i.kind === 'folder') return base.slice(0, -1) + folderSuffix(folderScopeOf(i) || 'file', i.id)
   if (i.kind === 'note')
     return base + 'notes/' + (i.noteFormat ? i.id : (i.board || 'legacy') + '?select=' + i.id)
   if (i.kind === 'file') return base + 'files/' + (i.parent || '') + '?select=' + i.id
-  return base + { task: 'tasks', connection: 'connections' }[i.kind] + '?select=' + i.id
+  if (i.kind === 'task') return base + 'tasks' + (i.parent ? '/' + i.parent : '') + '?select=' + i.id
+  return base + 'connections?select=' + i.id
 }
 export const date = (n: number) =>
   new Date(n).toLocaleString('ja-JP', {
@@ -371,6 +382,8 @@ export function Editor({
                   }))
                 : undefined,
             project: taskProject || undefined,
+            // A project transfer retains the old behavior but cannot carry a foreign folder.
+            parent: (taskProject || undefined) === item.project ? item.parent : undefined,
           })
         if (kind === 'project') i.state = value(f, 'state') as Item['state']
         if (f.has('projectIcon')) {
@@ -404,6 +417,7 @@ export function Editor({
               プロジェクト
               <select
                 name="project"
+                disabled={!!item.parent && !item.version}
                 value={taskProject}
                 onChange={(e) => {
                   setTaskProject(e.target.value)
@@ -419,6 +433,9 @@ export function Editor({
                     </option>
                   ))}
               </select>
+              {item.parent && item.version && taskProject !== (item.project || '') && (
+                <small>移動先のプロジェクトの最上位に移ります。</small>
+              )}
             </label>
           )}
           <div className="fieldrow">
@@ -503,6 +520,46 @@ export function Remove({
     </Form>
   )
 }
+/** Move a note, task or their folder inside its existing project/scope. */
+function MoveScopedItem({
+  i,
+  d,
+  close,
+  after,
+}: {
+  i: Entry
+  d: Data
+  close: () => void
+  after?: () => void
+}) {
+  const folders = folderMoveTargets(i, d.map)
+  return (
+    <Form
+      title={'「' + i.name + '」を移動'}
+      action="移動"
+      close={close}
+      submit={async (f) => {
+        const dest = value(f, 'dest') || undefined
+        if (dest && !folderMoveTargets(i, d.map).some((folder) => folder.id === dest))
+          throw new Error('移動先のフォルダが見つかりません。')
+        if (dest !== i.parent) await save({ ...i, parent: dest })
+        after?.()
+      }}
+    >
+      <label>
+        移動先
+        <select name="dest" defaultValue={i.parent || ''}>
+          <option value="">{i.project ? '最上位' : '受信箱（最上位）'}</option>
+          {folders.map((folder) => (
+            <option key={folder.id} value={folder.id}>
+              {[folderLocation(folder, d.map, false), folder.name].filter(Boolean).join(' / ')}
+            </option>
+          ))}
+        </select>
+      </label>
+    </Form>
+  )
+}
 export function Actions({
   i,
   d,
@@ -515,6 +572,7 @@ export function Actions({
   star?: boolean
 }) {
   const [mode, set] = useState('')
+  const scope = folderScopeFor(i)
   if (!editable() || (i.kind === 'connection' && !isOwner())) return null
   if (i.deleted)
     return (
@@ -538,6 +596,11 @@ export function Actions({
           <Star weight={i.star ? 'fill' : 'regular'} />
         </Icon>
       )}
+      {(scope === 'note' || scope === 'task') && (
+        <Icon label={i.name + 'を移動'} onClick={() => set('move')}>
+          <FolderSimple />
+        </Icon>
+      )}
       <Icon label={i.name + 'を編集'} onClick={() => set('edit')}>
         <PencilSimple />
       </Icon>
@@ -546,6 +609,7 @@ export function Actions({
           <Trash />
         </Icon>
       )}
+      {mode === 'move' && <MoveScopedItem i={i} d={d} after={after} close={() => set('')} />}
       {mode === 'edit' && <Editor item={i} d={d} close={() => set('')} />}
       {mode === 'remove' && <Remove items={[i]} after={after} close={() => set('')} />}
     </div>

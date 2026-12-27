@@ -1,4 +1,4 @@
-import { idSchema, linkedDriveFile } from '../shared/model.ts'
+import { folderScopeOf, idSchema, linkedDriveFile } from '../shared/model.ts'
 import { fail, get, owner, type Context } from './store.ts'
 
 export async function previewTarget(c: Context, id: string, provider: 'figma' | 'drive', file = false) {
@@ -28,7 +28,7 @@ export async function previewTarget(c: Context, id: string, provider: 'figma' | 
     const folder = await get(c, parent)
     if (
       !folder ||
-      folder.kind !== 'folder' ||
+      folderScopeOf(folder) !== 'file' ||
       folder.deleted ||
       folder.purged ||
       folder.project !== item.project

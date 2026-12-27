@@ -477,10 +477,9 @@ button.name {
   grid-template-columns: minmax(0, 1fr) 12% 13% 10rem 7.5rem;
 }
 .task {
-  grid-template-columns: minmax(0, 1fr) minmax(3.6rem, 10%) minmax(4.75rem, 8%) 7rem minmax(
-      4.75rem,
-      12%
-    ) 7.5rem;
+  grid-template-columns:
+    minmax(0, 1fr) minmax(3.6rem, 10%) minmax(4.75rem, 8%) 7rem minmax(4.75rem, 12%)
+    9.5rem;
 }
 .name .project-tags {
   margin-top: 0.35rem;

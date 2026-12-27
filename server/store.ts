@@ -1,5 +1,12 @@
 import type { IntegrationKeys } from './integrations.ts'
-import type { Change, Entry, Edit, Session } from '../shared/model.ts'
+import {
+  folderScopeFor,
+  folderScopeOf,
+  type Change,
+  type Entry,
+  type Edit,
+  type Session,
+} from '../shared/model.ts'
 import { HTTPException } from 'hono/http-exception'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 
@@ -110,6 +117,8 @@ export async function commit(c: Context, { op, base, data }: Edit) {
     }
   }
   if ((old?.version ?? 0) !== base || (old && old.kind !== data.kind)) fail(409, '別の変更があります。')
+  if (old?.kind === 'folder' && folderScopeOf(old) !== folderScopeOf(data))
+    fail(422, 'フォルダの種類は変更できません。')
   if (data.kind === 'connection') owner(c)
   if (data.kind === 'file' && !c.primaryOwner && !c.local) {
     // Files may be shared workspace metadata, but a member cannot supply or alter
@@ -127,7 +136,17 @@ export async function commit(c: Context, { op, base, data }: Edit) {
       fail(403, 'このファイルは所有者のみ変更できます。')
   }
 
-  if (!data.deleted) {
+  // A deletion may preserve an existing reference to a deleted ancestor. It
+  // must not create or relocate an item across invalid relationships.
+  const keepDeletedRelationships = !!(
+    data.deleted &&
+    old &&
+    old.parent === data.parent &&
+    old.project === data.project &&
+    old.board === data.board &&
+    old.ref === data.ref
+  )
+  if (!keepDeletedRelationships) {
     if (data.project) {
       const project = await get(c, data.project)
       if (!project || project.kind !== 'project' || project.deleted)
@@ -165,22 +184,65 @@ export async function commit(c: Context, { op, base, data }: Edit) {
     }
     if (data.ref) {
       const ref = await get(c, data.ref)
+      // Existing unusual legacy references remain readable and can be removed;
+      // only genuine canvas image/reference links may be created or retargeted.
+      const sameReference =
+        old &&
+        old.ref === data.ref &&
+        old.project === data.project &&
+        old.shape === data.shape &&
+        old.noteFormat === data.noteFormat &&
+        old.board === data.board
       if (
         !ref ||
         ref.project !== data.project ||
         ref.deleted ||
-        (data.shape === 'image' && ref.kind !== 'file')
+        (data.shape === 'image' && ref.kind !== 'file') ||
+        (!sameReference &&
+          (data.kind !== 'note' ||
+            !!data.noteFormat ||
+            !['image', 'reference'].includes(data.shape ?? '') ||
+            (data.shape === 'reference' && !['task', 'file', 'connection'].includes(ref.kind))))
       )
         fail(422, '参照先を確認してください。')
     }
     let parent = data.parent
-    for (let depth = 0; parent; depth++) {
-      if (depth >= 16 || parent === data.id) fail(422, 'フォルダの階層を確認してください。')
+    const scope = folderScopeFor(data)
+    const seen = new Set([data.id])
+    let depth = 0
+    for (; parent; depth++) {
+      if (depth >= 16 || seen.has(parent)) fail(422, 'フォルダの階層を確認してください。')
+      seen.add(parent)
       const folder = await get(c, parent)
-      if (!folder || folder.kind !== 'folder' || folder.project !== data.project || folder.deleted)
+      if (
+        !scope ||
+        !folder ||
+        folderScopeOf(folder) !== scope ||
+        folder.project !== data.project ||
+        folder.deleted
+      )
         fail(422, '移動先のフォルダを確認してください。')
       parent = folder.parent
     }
+    if (
+      old?.kind === 'folder' &&
+      old.parent !== data.parent &&
+      depth > 0 &&
+      (await sql(
+        c,
+        `WITH RECURSIVE scope(workspace,root) AS (VALUES (?,?)),
+        descendants(id,depth) AS (
+          SELECT root,0 FROM scope
+          UNION
+          SELECT i.entity,d.depth+1 FROM items i JOIN descendants d ON i.parent=d.id
+          JOIN scope ON i.workspace=scope.workspace WHERE d.depth<=16
+        )
+        SELECT 1 FROM descendants WHERE depth>? LIMIT 1`,
+        data.id,
+        16 - depth,
+      ).first())
+    )
+      fail(422, 'フォルダの階層を確認してください。')
     if (
       old?.kind === 'folder' &&
       old.project !== data.project &&
@@ -230,7 +292,15 @@ export async function purge(c: Context, selections: { id: string; version: numbe
       SELECT picked.id FROM picked
       UNION
       SELECT i.entity FROM items i JOIN descendants d
-        ON (i.parent=d.id OR i.project=d.id OR json_extract(i.data,'$.board')=d.id OR json_extract(i.data,'$.ref')=d.id)
+        ON (i.parent=d.id OR i.project=d.id OR json_extract(i.data,'$.board')=d.id OR (
+          i.kind='note' AND json_extract(i.data,'$.noteFormat') IS NULL
+          AND json_extract(i.data,'$.ref')=d.id
+          AND EXISTS (
+            SELECT 1 FROM items r WHERE r.workspace=i.workspace AND r.entity=d.id AND r.project IS i.project
+            AND ((json_extract(i.data,'$.shape')='image' AND r.kind='file')
+              OR (json_extract(i.data,'$.shape')='reference' AND r.kind IN ('task','file','connection')))
+          )
+        ))
       JOIN scope ON i.workspace=scope.workspace
       WHERE COALESCE(json_extract(i.data,'$.purged'),0)=0
     )

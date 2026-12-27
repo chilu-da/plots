@@ -1,6 +1,6 @@
 import { unzipSync, zipSync } from 'fflate'
 import { z } from 'zod'
-import { content, digest, schema, uid, type Item, type Entry } from '../shared/model'
+import { content, digest, folderPathValid, schema, uid, type Item, type Entry } from '../shared/model'
 import { problem, download, readFile, store } from './data'
 
 const limit = 96 * 1024 * 1024
@@ -43,6 +43,9 @@ export async function restoreArchive(file: File) {
   const { items } = manifest.parse(JSON.parse(new TextDecoder().decode(archive['projects.json'])))
   const ids = new Map(items.map((i) => [i.id, uid()]))
   if (ids.size !== items.length) problem('項目が重複しています。')
+  const source = new Map(items.map((i) => [i.id, i]))
+  if (items.some((i) => !folderPathValid(i, source, true)))
+    problem('バックアップのフォルダ構成が正しくありません。')
   const files = new Map<string, Blob>(),
     sorted: Item[] = [],
     visited = new Set<string>(),

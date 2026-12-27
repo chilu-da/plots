@@ -25,7 +25,7 @@ import {
   problem,
   type Data,
 } from './data'
-import { type Entry, maxBytes, linkedDriveFile } from '../shared/model'
+import { type Entry, maxBytes, linkedDriveFile, folderScopeOf } from '../shared/model'
 import { gigafileURL, linkedGigafileFile } from '../shared/gigafile'
 import {
   date,
@@ -224,7 +224,7 @@ function Move({
     return (i.parent ? path(d.map.get(i.parent)!) : context(i, d)) + ' / ' + i.name
   }
   const folders = all.filter((i) => {
-    if (i.kind !== 'folder') return false
+    if (folderScopeOf(i) !== 'file') return false
     let n: Entry | undefined = i
     while (n) {
       if (blocked.has(n.id)) return false
@@ -238,7 +238,15 @@ function Move({
       action="移動"
       close={close}
       submit={async (f) => {
-        const dest = d.map.get(value(f, 'dest'))
+        const destination = value(f, 'dest')
+        const dest = d.map.get(destination)
+        if (
+          destination &&
+          (!dest ||
+            !all.some((i) => i.id === destination) ||
+            (dest.kind !== 'project' && !folders.some((i) => i.id === destination)))
+        )
+          problem('移動先が見つかりません。')
         const project = dest?.kind === 'project' ? dest.id : dest?.project
         if (
           items.some(
@@ -343,7 +351,7 @@ export function Files({
   const rows = available(d)
     .filter(
       (i) =>
-        ['file', 'folder'].includes(i.kind) &&
+        (i.kind === 'file' || folderScopeOf(i) === 'file') &&
         (!scope || i.project === scope) &&
         (q ? matches(i, q) : i.parent === folder?.id),
     )
