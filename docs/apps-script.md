@@ -10,6 +10,12 @@
 4. `setupPlotSync` を実行して専用フォルダを作成し、本人のGoogleアカウントで許可します。初回の処理が通った後に5分間隔のトリガーを一つ登録します。実際の起動時刻はGoogleが決めます。
 5. Plotの「設定 → ストレージ → Google Drive」で自動同期の日時を確認します。実際にトリガーが完走するまで「初回の自動同期待ち」です。停止はこの画面でできます。恒久失効にはWorkerからバインディングを外し、Apps Scriptのトリガーを削除します。
 
+## 旧ドメインからの移行
+
+既存の「Plot Drive 同期」プロジェクトをそのまま使用します。新しいWorkerが同じワークスペースおよび既存の `gas_state`、`gas_links`、`gas_heads`、`gas_entries`、`gas_cache` を引き継いでいることを確認します。旧Workerで同期が進んでいる場合は差分も確認します。
+
+`preparePlotPairing` で既存トークンの検証値を取得し、新WorkerのSecret `PLOT_GAS_KEY_HASH` に設定します。生のトークン、専用フォルダID、タグ、既存トリガーは保持します。既存スクリプトの `PLOT_ORIGIN` とマニフェストの `urlFetchWhitelist` のPlot URLを `https://plot.chilu.dev/api/gas-sync/` に更新し、同期を確認します。旧スクリプトを複製したり、同じフォルダに複数のトリガーを作成したりしません。
+
 ## 対象と動作
 
 - 対象は所有者がPlotに新しく追加したファイルの内容です。既存のDrive全体、既存フォルダの中身、タスク、メモ、他の利用者のファイルを取り込みません。Googleのネイティブ文書には対応していません。

@@ -509,11 +509,21 @@ await allow('existing Plot update preserves a reviewed integration key and OAuth
     {name:'INTEGRATION_KEY',type:'secret_text'},
     {name:'FIGMA_CLIENT_ID',type:'plain_text',text:'client'},
     {name:'FIGMA_CLIENT_SECRET',type:'secret_text'},
-    {name:'DRIVE_TIER',type:'plain_text',text:'standard'}
+    {name:'DRIVE_TIER',type:'plain_text',text:'standard'},
+    {name:'PLOT_GAS_KEY_HASH',type:'secret_text'}
   );
 });
 await deny('existing Plot update rejects insecure integration key binding', c=>{
   updateReady(c); c.answers.settings.bindings.push({name:'INTEGRATION_KEY',type:'plain_text',text:'unsafe'});
+});
+await deny('existing Plot update rejects plaintext GAS verifier', c=>{
+  updateReady(c); c.answers.settings.bindings.push({name:'PLOT_GAS_KEY_HASH',type:'plain_text',text:'a'.repeat(64)});
+});
+await deny('existing Plot update rejects raw GAS pairing token', c=>{
+  updateReady(c); c.answers.settings.bindings.push({name:'PLOT_GAS_TOKEN',type:'secret_text'});
+});
+await deny('first publication rejects GAS verifier from another environment', c=>{
+  publishReady(c); c.answers.settings.bindings.push({name:'PLOT_GAS_KEY_HASH',type:'secret_text'});
 });
 await deny('existing Plot update still rejects external write permission', c=>{
   updateReady(c); c.answers.settings.bindings.push({name:'ALLOW_ACTIONS',type:'plain_text',text:'yes'});

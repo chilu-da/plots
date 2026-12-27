@@ -94,7 +94,8 @@ test('GASクライアント: 送信先を分離し、再試行しても複製せ
           const m = files.get(u.pathname.split('/').pop()!)
           return result(m ? 200 : 404, m, m?.bytes)
         }
-        assert.equal(u.origin, 'https://plot.chilu.workers.dev')
+        assert.equal(u.origin, 'https://plot.chilu.dev')
+        assert.match(u.pathname, /^\/api\/gas-sync\/[a-z-]+$/)
         assert.equal(opts.headers.Authorization, 'Bearer ' + values.get('PLOT_GAS_TOKEN'))
         const b = JSON.parse(opts.payload)
         assert.equal(b.folder, rootId)

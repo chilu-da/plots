@@ -1,5 +1,5 @@
 // Private, installable time trigger. Never deploy this script as a web app.
-const PLOT_ORIGIN = 'https://plot.chilu.workers.dev/api/gas-sync/';
+const PLOT_ORIGIN = 'https://plot.chilu.dev/api/gas-sync/';
 const PLOT_CHUNK = 524288;
 const PLOT_LIMIT = 268435456;
 const DRIVE_UPLOAD = "https://www.googleapis.com/upload/drive/v3/files";
