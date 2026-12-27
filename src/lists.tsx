@@ -32,6 +32,8 @@ import { kinds, visible, folderScopeOf, type Entry } from '../shared/model'
 import { CreateScopedFolder, FolderBreadcrumbs, FolderRows } from './folder-ui'
 import { folderLocation, inFolder } from './folder-tree'
 import { ProjectMark } from './project-appearance'
+import { useFileContentSearch } from './file-content-search'
+import { FileSearchStatus, resultHref } from './file-search-status'
 import { taskSortColumns, taskSortFromString, sortTasks, type TaskSort } from './task-sort'
 
 function ProjectTags({ tags }: { tags?: readonly string[] }) {
@@ -334,7 +336,17 @@ export function Tasks({
     </>
   )
 }
-export function Results({ rows, d }: { rows: Entry[]; d: Data }) {
+export function Results({
+  rows,
+  d,
+  query = '',
+  textMatches,
+}: {
+  rows: Entry[]
+  d: Data
+  query?: string
+  textMatches?: Set<string>
+}) {
   return (
     <>
       {rows.map((i) => (
@@ -346,7 +358,7 @@ export function Results({ rows, d }: { rows: Entry[]; d: Data }) {
             {i.deleted ? (
               <span>{i.name}</span>
             ) : (
-              <a className="name" href={link(i)}>
+              <a className="name" href={resultHref(i, query, textMatches?.has(i.id) || false)}>
                 {(i.kind === 'project' || i.projectIcon || i.projectColor) && (
                   <ProjectMark item={i} size={18} />
                 )}
@@ -387,7 +399,7 @@ export function Collection({
   const [confirming, confirmPurge] = useState<Entry[]>([])
   const trash = which === 'trash'
   const selectable = trash && isOwner()
-  const rows = (
+  const candidates =
     which === 'trash'
       ? d.all.filter((i) => {
           const ancestor = i.parent || i.board || i.project
@@ -401,11 +413,17 @@ export function Collection({
               ? i.star
               : true,
         )
-  ).filter((i) => matches(i, q) && (!trash || category === 'all' || i.kind === category))
+  const contentSearch = useFileContentSearch(candidates, q, which === 'search')
+  const rows = candidates.filter(
+    (i) =>
+      (matches(i, q) || contentSearch.matches.has(i.id)) &&
+      (!trash || category === 'all' || i.kind === category),
+  )
+
   const chosen = rows.filter((i) => picked.includes(i.id))
   const content = (
     <>
-      {which !== 'search' && (
+      {
         <div className="bar">
           <Search
             label="名前・内容・タグを検索"
@@ -416,7 +434,7 @@ export function Collection({
             }}
           />
         </div>
-      )}
+      }
       {selectable && rows.length > 0 && (
         <div className="tools mb-4">
           <Button
@@ -435,6 +453,7 @@ export function Collection({
           )}
         </div>
       )}
+      <FileSearchStatus result={contentSearch} />
       {rows.length ? (
         selectable ? (
           rows.map((i) => (
@@ -466,12 +485,15 @@ export function Collection({
             </div>
           ))
         ) : (
-          <Results rows={rows} d={d} />
+          <Results rows={rows} d={d} query={q} textMatches={contentSearch.matches} />
         )
       ) : (
-        <Empty>
-          {q || (trash && category !== 'all') ? '条件に合う項目はありません' : '項目はありません'}
-        </Empty>
+        !contentSearch.pending &&
+        !contentSearch.failed && (
+          <Empty>
+            {q || (trash && category !== 'all') ? '条件に合う項目はありません' : '項目はありません'}
+          </Empty>
+        )
       )}
       {confirming.length > 0 && (
         <Form

@@ -49,6 +49,10 @@ import { context } from './lists'
 import { DrivePreview } from './drive-preview'
 import { isOwner } from './data'
 import { DetailPane } from './side-detail'
+import { useFileContentSearch, readDocumentText } from './file-content-search'
+import { searchableText } from './text-search'
+import { TextPreview } from './text-preview'
+import { FileSearchStatus } from './file-search-status'
 
 export function picture(file: Entry) {
   return !!file.hash && /^image\/(jpeg|png|gif|webp|avif)$/.test(file.mime || '')
@@ -74,7 +78,7 @@ export function Picture({ file }: { file: Entry }) {
     <img draggable={false} src={url} alt={file.name} />
   ) : null
 }
-function Preview({ i, close }: { i: Entry; close: () => void }) {
+function Preview({ i, close, find }: { i: Entry; close: () => void; find: string }) {
   if (linkedGigafileFile(i))
     return (
       <DetailPane title={i.name} onClose={close}>
@@ -90,7 +94,7 @@ function Preview({ i, close }: { i: Entry; close: () => void }) {
   if (linkedDriveFile(i))
     return (
       <DetailPane title={i.name} onClose={close}>
-        {isOwner() && <DrivePreview key={i.id + ':' + i.version} id={i.id} name={i.name} file />}
+        {isOwner() && <DrivePreview key={i.id + ':' + i.version} id={i.id} name={i.name} file find={find} />}
         <Button asChild variant="secondary">
           <a href={i.url} target="_blank" rel="noreferrer">
             <ArrowSquareOut />
@@ -99,9 +103,9 @@ function Preview({ i, close }: { i: Entry; close: () => void }) {
         </Button>
       </DetailPane>
     )
-  return <BlobPreview i={i} close={close} />
+  return <BlobPreview i={i} close={close} find={find} />
 }
-function BlobPreview({ i, close }: { i: Entry; close: () => void }) {
+function BlobPreview({ i, close, find }: { i: Entry; close: () => void; find: string }) {
   const [text, set] = useState<string>()
   const [versions, setVersions] = useState<Entry[]>([])
   const [error, show] = useState('')
@@ -125,14 +129,14 @@ function BlobPreview({ i, close }: { i: Entry; close: () => void }) {
       show(message(e))
     }
   }
-  const plain = /^(text\/|application\/json)/.test(i.mime || '') && i.bytes! <= 1024 * 1024
+  const document = searchableText(i)
+  const plain = document || (/^(text\/|application\/json)/.test(i.mime || '') && i.bytes! <= 1024 * 1024)
   useEffect(() => {
     let active = true
     set(undefined)
     show('')
     if (plain)
-      readFile(i)
-        .then((b) => b.text())
+      (document ? readDocumentText(i) : readFile(i).then((b) => b.text()))
         .then((value) => {
           if (active) set(value)
         })
@@ -142,19 +146,17 @@ function BlobPreview({ i, close }: { i: Entry; close: () => void }) {
     return () => {
       active = false
     }
-  }, [i.id, i.hash, plain])
+  }, [i.id, i.hash, plain, document])
   return (
     <DetailPane title={i.name} onClose={close}>
       {picture(i) ? (
         <Picture file={i} />
       ) : plain ? (
-        <div className="preview-text">
-          {text !== undefined ? (
-            <pre className="whitespace-pre-wrap">{text}</pre>
-          ) : (
-            !error && <span role="status">読み込み中</span>
-          )}
-        </div>
+        text !== undefined ? (
+          <TextPreview text={text} initialQuery={find} />
+        ) : (
+          <div className="preview-text">{!error && <span role="status">読み込み中</span>}</div>
+        )
       ) : (
         <span>プレビュー対象外の形式またはサイズです。</span>
       )}
@@ -294,12 +296,14 @@ export function Files({
   folder,
   selected,
   previewId,
+  find,
 }: {
   d: Data
   p?: Entry
   folder?: Entry
   selected: string
   previewId: string
+  find?: string
 }) {
   const [q, query] = useState(''),
     [picked, pick] = useState<string[]>([]),
@@ -317,6 +321,8 @@ export function Files({
     const params = new URLSearchParams(query)
     if (id) {
       params.set('preview', id)
+      if (q.trim() && content.matches.has(id)) params.set('find', q.trim())
+      else params.delete('find')
       const dest = path + '?' + params.toString()
       if (dest === location.hash) return
       sessionStorage.setItem(
@@ -335,6 +341,7 @@ export function Files({
       return
     } else {
       params.delete('preview')
+      params.delete('find')
       if (selected) params.delete('select')
       history.replaceState(history.state, '', path + (params.size ? '?' + params.toString() : ''))
     }
@@ -348,13 +355,12 @@ export function Files({
     : undefined
   const [drag, setDrag] = useState(false)
   const scope = folder?.project ?? p?.id
-  const rows = available(d)
-    .filter(
-      (i) =>
-        (i.kind === 'file' || folderScopeOf(i) === 'file') &&
-        (!scope || i.project === scope) &&
-        (q ? matches(i, q) : i.parent === folder?.id),
-    )
+  const candidates = available(d).filter(
+    (i) => (i.kind === 'file' || folderScopeOf(i) === 'file') && (!scope || i.project === scope),
+  )
+  const content = useFileContentSearch(candidates, q)
+  const rows = candidates
+    .filter((i) => (q.trim() ? matches(i, q) || content.matches.has(i.id) : i.parent === folder?.id))
     .sort((a, b) => Number(b.kind === 'folder') - Number(a.kind === 'folder'))
   const chosen = rows.filter((i) => picked.includes(i.id))
   const crumbs: Entry[] = []
@@ -524,119 +530,121 @@ export function Files({
             </Button>
           </div>
         )}
-        {!rows.length ? (
-          <Empty>{q ? '条件に合うファイルはありません' : 'ファイルはありません'}</Empty>
-        ) : (
-          rows.map((i) => {
-            const pending = d.pending.find((x) => x.data.id === i.id)
-            return (
-              <div
-                className="row file"
-                key={i.id}
-                data-selected={selected === i.id || picked.includes(i.id)}
-              >
-                {editable() && (
-                  <label className="tick">
-                    <input
-                      aria-label={i.name + 'を選択'}
-                      type="checkbox"
-                      checked={picked.includes(i.id)}
-                      onChange={(e) =>
-                        pick(e.target.checked ? [...picked, i.id] : picked.filter((x) => x !== i.id))
-                      }
-                    />
-                  </label>
-                )}
-                <div className="grow min-w-0">
-                  {i.kind === 'folder' ? (
-                    <a className="name" href={link(i)}>
-                      <ProjectMark item={i} size={22} />
-                      {i.name}
-                    </a>
-                  ) : (
-                    <button
-                      className="name"
-                      aria-expanded={preview?.id === i.id}
-                      onClick={() => open(i.id)}
-                    >
-                      <ProjectMark item={i} size={22} />
-                      {i.name}
-                    </button>
-                  )}
-                  <small>
-                    {!p && context(i, d) + '　'}
-                    {i.kind === 'file' &&
-                      !linkedGigafileFile(i) &&
-                      (linkedDriveFile(i) ? 'Google Drive' : size(i.bytes!))}{' '}
-                    {pending?.error && '未送信'}
-                  </small>
-                  {pending?.progress !== undefined && !pending.error && (
-                    <progress
-                      className="upload-progress"
-                      aria-label={i.name + 'のアップロード'}
-                      max={Math.max(1, i.bytes || 0)}
-                      value={pending.progress}
-                    />
-                  )}
-                </div>
-                <div className="tools gap-0">
-                  {i.kind === 'file' && (
-                    <>
-                      {linkedGigafileFile(i) ? (
-                        <Button asChild size="icon" variant="ghost">
-                          <a
-                            href={i.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            aria-label={i.name + 'をダウンロード'}
-                          >
-                            <DownloadSimple />
-                          </a>
-                        </Button>
-                      ) : linkedDriveFile(i) ? (
-                        <Button asChild size="icon" variant="ghost">
-                          <a
-                            href={i.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            aria-label={i.name + 'をGoogle Driveで開く'}
-                          >
-                            <ArrowSquareOut />
-                          </a>
-                        </Button>
-                      ) : (
-                        <>
-                          <Icon
-                            label={i.name + 'をダウンロード'}
-                            onClick={() => readFile(i).then((b) => download(b, i.name))}
-                          >
-                            <DownloadSimple />
-                          </Icon>
-                          {canUpload() && (
-                            <Icon
-                              label="新しい版をアップロード"
-                              disabled={!!busy}
-                              onClick={() => {
-                                setReplace(i)
-                                if (input.current) {
-                                  input.current.multiple = false
-                                  input.current.click()
-                                }
-                              }}
-                            >
-                              <FileArrowUp />
-                            </Icon>
-                          )}
-                        </>
-                      )}
-                    </>
-                  )}
-                  <Actions i={i} d={d} />
-                </div>
-              </div>
+        <FileSearchStatus result={content} />
+        {!rows.length
+          ? !content.pending &&
+            !content.failed && (
+              <Empty>{q.trim() ? '条件に合うファイルはありません' : 'ファイルはありません'}</Empty>
             )
-          })
-        )}
+          : rows.map((i) => {
+              const pending = d.pending.find((x) => x.data.id === i.id)
+              return (
+                <div
+                  className="row file"
+                  key={i.id}
+                  data-selected={selected === i.id || picked.includes(i.id)}
+                >
+                  {editable() && (
+                    <label className="tick">
+                      <input
+                        aria-label={i.name + 'を選択'}
+                        type="checkbox"
+                        checked={picked.includes(i.id)}
+                        onChange={(e) =>
+                          pick(e.target.checked ? [...picked, i.id] : picked.filter((x) => x !== i.id))
+                        }
+                      />
+                    </label>
+                  )}
+                  <div className="grow min-w-0">
+                    {i.kind === 'folder' ? (
+                      <a className="name" href={link(i)}>
+                        <ProjectMark item={i} size={22} />
+                        {i.name}
+                      </a>
+                    ) : (
+                      <button
+                        className="name"
+                        aria-expanded={preview?.id === i.id}
+                        onClick={() => open(i.id)}
+                      >
+                        <ProjectMark item={i} size={22} />
+                        {i.name}
+                      </button>
+                    )}
+                    <small>
+                      {!p && context(i, d) + '　'}
+                      {i.kind === 'file' &&
+                        !linkedGigafileFile(i) &&
+                        (linkedDriveFile(i) ? 'Google Drive' : size(i.bytes!))}{' '}
+                      {pending?.error && '未送信'}
+                    </small>
+                    {pending?.progress !== undefined && !pending.error && (
+                      <progress
+                        className="upload-progress"
+                        aria-label={i.name + 'のアップロード'}
+                        max={Math.max(1, i.bytes || 0)}
+                        value={pending.progress}
+                      />
+                    )}
+                  </div>
+                  <div className="tools gap-0">
+                    {i.kind === 'file' && (
+                      <>
+                        {linkedGigafileFile(i) ? (
+                          <Button asChild size="icon" variant="ghost">
+                            <a
+                              href={i.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              aria-label={i.name + 'をダウンロード'}
+                            >
+                              <DownloadSimple />
+                            </a>
+                          </Button>
+                        ) : linkedDriveFile(i) ? (
+                          <Button asChild size="icon" variant="ghost">
+                            <a
+                              href={i.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              aria-label={i.name + 'をGoogle Driveで開く'}
+                            >
+                              <ArrowSquareOut />
+                            </a>
+                          </Button>
+                        ) : (
+                          <>
+                            <Icon
+                              label={i.name + 'をダウンロード'}
+                              onClick={() => readFile(i).then((b) => download(b, i.name))}
+                            >
+                              <DownloadSimple />
+                            </Icon>
+                            {canUpload() && (
+                              <Icon
+                                label="新しい版をアップロード"
+                                disabled={!!busy}
+                                onClick={() => {
+                                  setReplace(i)
+                                  if (input.current) {
+                                    input.current.multiple = false
+                                    input.current.click()
+                                  }
+                                }}
+                              >
+                                <FileArrowUp />
+                              </Icon>
+                            )}
+                          </>
+                        )}
+                      </>
+                    )}
+                    <Actions i={i} d={d} />
+                  </div>
+                </div>
+              )
+            })}
         {linkBusy && <progress className="upload-progress" aria-label="ファイルを追加中" />}
         {mode === 'gigafile' && (
           <Form
@@ -676,7 +684,12 @@ export function Files({
         )}
       </div>
       {preview && (
-        <Preview key={preview.id + ':' + preview.version} i={preview} close={() => open('')} />
+        <Preview
+          key={preview.id + ':' + preview.version}
+          i={preview}
+          close={() => open('')}
+          find={find || ''}
+        />
       )}
     </section>
   )

@@ -83,3 +83,13 @@ test('未認証の場合は既存のログイン画面に進む', async ({ page 
   await expect(page.locator('.login-brand')).toBeVisible()
   await expect(page.locator('.plot-startup')).toHaveCount(0)
 })
+
+test('一時的な初期化エラーはログイン画面ではなく再読み込みにし、認証を保持する', async ({ page }) => {
+  await page.route('**/api/session', route => route.fulfill({ status: 503, json: {error: '一時的な通信エラー'} }))
+  await page.goto('/')
+  await expect(page.getByRole('alert')).toContainText('一時的な通信エラー')
+  await expect(page.locator('.login-brand')).toHaveCount(0)
+  await page.unroute('**/api/session')
+  await page.getByRole('button', { name: '再読み込み' }).click()
+  await expect(page.getByRole('banner')).toBeVisible()
+})

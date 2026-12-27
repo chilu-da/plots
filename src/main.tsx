@@ -22,6 +22,7 @@ import '@fontsource-variable/noto-sans-jp'
 import './style.css'
 import {
   start,
+  Problem,
   useData,
   session,
   message,
@@ -242,6 +243,7 @@ function Page({ d, hash, shared }: { d: Data; hash: string; shared?: SharedFrame
             folder={folder}
             selected={selected}
             previewId={params.get('preview') || ''}
+            find={params.get('find') || ''}
           />
         )
       ) : noteFolderPath ? (
@@ -316,6 +318,7 @@ function frameKey(hash: string) {
   const [path, query] = hash.split('?')
   const params = new URLSearchParams(query)
   params.delete('preview')
+  params.delete('find')
   // Keep the connections frame mounted while switching lists and details.
   if (/^\/p\/[^/]+\/connections$/.test(path)) return path
   return path + (params.size ? '?' + params.toString() : '')
@@ -600,16 +603,36 @@ if (shared) {
       <SharedApp access={(shared[1] === 'share' ? 'link' : 'member') + '/' + shared[2]} />
     </IconContext.Provider>,
   )
-} else
-  start()
-    .then(() =>
-      root.render(
-        <IconContext.Provider value={{ size: 20, 'aria-hidden': true }}>
-          <WorkspaceApp />
-        </IconContext.Provider>,
-      ),
-    )
-    .catch((e) => root.render(<Login error={e} />))
+} else {
+  const openWorkspace = () => {
+    root.render(<Startup />)
+    start()
+      .then(() =>
+        root.render(
+          <IconContext.Provider value={{ size: 20, 'aria-hidden': true }}>
+            <WorkspaceApp />
+          </IconContext.Provider>,
+        ),
+      )
+      .catch((error) => {
+        // A failed network request, offline storage or temporary server failure is not a logout.
+        if (error instanceof Problem && (error.status === 401 || error.status === 403)) {
+          root.render(<Login error={error} />)
+        } else {
+          root.render(
+            <div className="plot-startup">
+              <Brand size={48} />
+              <div className="plot-startup-error">
+                <p role="alert">{message(error)}</p>
+                <Button onClick={() => location.reload()}>再読み込み</Button>
+              </div>
+            </div>,
+          )
+        }
+      })
+  }
+  openWorkspace()
+}
 
 window.addEventListener('hashchange', () => {
   if (sharedRoute()?.[0] !== shared?.[0]) location.reload()

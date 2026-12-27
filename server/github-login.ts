@@ -36,10 +36,10 @@ const stateCookie = '__Host-plot-oauth'
 const sessionCookie = '__Host-plot-session'
 const cookieOptions = { secure: true, httpOnly: true, sameSite: 'Lax', path: '/' } as const
 // Persistent browser session; refresh during authorized app startup only when near expiry.
-const sessionAge = 180 * 24 * 60 * 60
+const sessionAge = 365 * 24 * 60 * 60
 // Renew at most about once per day when the app is revisited, retaining
-// roughly 179–180 idle days after its last authorized use.
-const renewalWindow = 179 * 24 * 60 * 60 * 1000
+// roughly 364–365 idle days after its last authorized use.
+const renewalWindow = (sessionAge - 24 * 60 * 60) * 1000
 const tokenFormat = /^[A-Za-z0-9_-]{43}$/
 const random = () => base64url.encode(crypto.getRandomValues(new Uint8Array(32)))
 const hash = async (value: string) =>
@@ -77,7 +77,8 @@ export async function renewLoginSession<E extends GitHubLoginEnv>(c: Context<Aut
     c.req.method !== 'GET' ||
     (site && site !== 'same-origin' && site !== 'none') ||
     (c.req.header('origin') && c.req.header('origin') !== SITE_ORIGIN)
-  ) return
+  )
+    return
   const token = getCookie(c, sessionCookie)
   if (!token || !tokenFormat.test(token)) return
   try {
@@ -101,7 +102,11 @@ export async function renewLoginSession<E extends GitHubLoginEnv>(c: Context<Aut
     if (!current || !Number.isSafeInteger(current.expires)) return
     const remaining = Math.min(sessionAge, Math.floor((current.expires - Date.now()) / 1000))
     if (remaining > 0) {
-      setCookie(c, sessionCookie, token, { ...cookieOptions, maxAge: remaining })
+      setCookie(c, sessionCookie, token, {
+        ...cookieOptions,
+        maxAge: remaining,
+        expires: new Date(current.expires),
+      })
     }
   } catch {
     // Renewal problems must not break an otherwise valid, already authorized request.
@@ -143,7 +148,11 @@ async function setSession<E extends GitHubLoginEnv>(
   await c.env.DB.prepare('INSERT INTO login_sessions VALUES (?,?,?,?,?)')
     .bind(await hash(token), c.env.WORKSPACE!, subject, email, now + sessionAge * 1000)
     .run()
-  setCookie(c, sessionCookie, token, { ...cookieOptions, maxAge: sessionAge })
+  setCookie(c, sessionCookie, token, {
+    ...cookieOptions,
+    maxAge: sessionAge,
+    expires: new Date(now + sessionAge * 1000),
+  })
 }
 export function githubLoginRoutes<E extends GitHubLoginEnv>(
   authorize: (env: E, subject: string, email: string) => Promise<unknown>,

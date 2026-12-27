@@ -103,7 +103,7 @@ export function setSharedData(
   }
 }
 export async function start() {
-  session = await api<Session>('session')
+  session = await api<Session>('session', { cache: 'no-store', credentials: 'same-origin' })
   db = new Cache('projects:' + scope())
   await db.open()
   await sync()

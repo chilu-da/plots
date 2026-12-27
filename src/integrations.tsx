@@ -76,11 +76,7 @@ function Setup({ item, retry, busy }: { item: Connection; retry: () => Promise<v
         <>
           <p>ローカル版は外部サービスに接続しません。接続するにはクラウド版を開いてください。</p>
           <Button asChild variant="secondary">
-            <a
-              href="https://plot.chilu.workers.dev/#/settings/connections"
-              target="_blank"
-              rel="noreferrer"
-            >
+            <a href="https://plot.chilu.dev/#/settings/connections" target="_blank" rel="noreferrer">
               クラウド版を開く <ArrowSquareOut aria-hidden="true" />
             </a>
           </Button>

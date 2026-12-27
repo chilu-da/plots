@@ -503,3 +503,65 @@ if(isPlot){
   await test('published smoke rejects absent Firebase pin',()=>assert.rejects(runRelease(c=>delete c.authPins.EXPECTED_FIREBASE_API_KEY_SHA256)));
   await test('publish rejects anonymous API access',()=>assert.rejects(runRelease(c=>c.anonStatus=200)));
 }else await test('publish rejects broken non-mutating D1 API read',()=>assert.rejects(runRelease(c=>c.apiStatus=500)));
+
+await allow('existing Plot update preserves a reviewed integration key and OAuth configuration',c=>{
+  updateReady(c); c.answers.settings.bindings.push(
+    {name:'INTEGRATION_KEY',type:'secret_text'},
+    {name:'FIGMA_CLIENT_ID',type:'plain_text',text:'client'},
+    {name:'FIGMA_CLIENT_SECRET',type:'secret_text'},
+    {name:'DRIVE_TIER',type:'plain_text',text:'standard'}
+  );
+});
+await deny('existing Plot update rejects insecure integration key binding', c=>{
+  updateReady(c); c.answers.settings.bindings.push({name:'INTEGRATION_KEY',type:'plain_text',text:'unsafe'});
+});
+await deny('existing Plot update still rejects external write permission', c=>{
+  updateReady(c); c.answers.settings.bindings.push({name:'ALLOW_ACTIONS',type:'plain_text',text:'yes'});
+});
+await deny('first publication cannot migrate integration credentials', c=>{
+  publishReady(c); c.answers.settings.bindings.push({name:'INTEGRATION_KEY',type:'secret_text'});
+});
+
+const { initializeIntegrationKey } = await import('../.github/scripts/setup-plot-integrations.mjs');
+await test('integration setup creates one opaque secret only on the pinned empty destination', async () => {
+  let installed = false;
+  let writes = 0;
+  const environment = {...env, RELEASE_OPERATION:'update', EXPECTED_WORKER_ID:wid};
+  const request = async (url, init) => {
+    assert.ok(url.startsWith('https://api.cloudflare.com/client/v4/accounts/' + account + '/'));
+    const path = new URL(url).pathname;
+    let result;
+    if (path.endsWith('/workers/workers/plot')) result = worker;
+    else if (path.endsWith('/settings')) result = {bindings:[...bindings.bindings,...(installed ? [{name:'INTEGRATION_KEY',type:'secret_text'}] : [])]};
+    else if (path.endsWith('/query')) {
+      assert.match(JSON.parse(init.body).sql,/^SELECT .*COUNT\(\*\) FROM credentials/);
+      result = [{success:true,results:[{credentials:0,uploads:0}]}];
+    } else if (path.endsWith('/secrets')) {
+      assert.equal(init.method,'PUT');
+      const body = JSON.parse(init.body);
+      assert.equal(body.name,'INTEGRATION_KEY');
+      assert.equal(body.type,'secret_text');
+      assert.equal(Buffer.from(body.text,'base64url').byteLength,32);
+      writes++; installed = true; result = {name:'INTEGRATION_KEY',type:'secret_text'};
+    } else assert.fail('Unexpected integration request');
+    return Response.json({success:true,errors:[],result});
+  };
+  assert.equal(await initializeIntegrationKey(environment,request),'created');
+  assert.equal(await initializeIntegrationKey(environment,request),'existing');
+  assert.equal(writes,1);
+});
+await test('integration setup refuses to replace a missing key when earlier credentials exist', async () => {
+  const environment = {...env, RELEASE_OPERATION:'update', EXPECTED_WORKER_ID:wid};
+  let writes = 0;
+  const request = async (url, init) => {
+    let result;
+    if(url.endsWith('/workers/workers/plot')) result = worker;
+    else if(url.endsWith('/settings')) result = bindings;
+    else if(url.endsWith('/query')) result = [{success:true,results:[{credentials:1,uploads:0}]}];
+    else { writes++; assert.fail('unexpected write'); }
+    assert.notEqual(init.method,'PUT');
+    return Response.json({success:true,errors:[],result});
+  };
+  await assert.rejects(initializeIntegrationKey(environment,request), /original key/);
+  assert.equal(writes,0);
+});

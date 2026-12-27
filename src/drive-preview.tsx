@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
 import { scope } from './data'
 import { Button } from './ui'
+import { TextPreview } from './text-preview'
 type View =
   { kind: 'loading' | 'none' } | { kind: 'error' | 'text' | 'image'; value: string; csv?: boolean }
-export function DrivePreview({ id, name, file = false }: { id: string; name: string; file?: boolean }) {
+export function DrivePreview({ id, name, file = false, find = '' }: { id: string; name: string; file?: boolean; find?: string }) {
   const [view, setView] = useState<View>({ kind: 'loading' }),
     [revision, reload] = useState(0)
   useEffect(() => {
@@ -72,12 +73,7 @@ export function DrivePreview({ id, name, file = false }: { id: string; name: str
     return (
       <>
         {view.csv && <p>最初のシート（CSV）</p>}
-        <pre
-          aria-label="ファイルの内容"
-          className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
-        >
-          {view.value}
-        </pre>
+        <TextPreview text={view.value} initialQuery={find} />
       </>
     )
   if (view.kind === 'image')

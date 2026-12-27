@@ -1671,3 +1671,40 @@ body:has(#root > .app-header) {
     display: block;
   }
 }
+
+.file-find {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin-bottom: 0.5rem;
+}
+.file-find > form {
+  flex: 1 1 9rem;
+  min-width: 0;
+}
+.file-find .search { width: 100%; }
+.file-find-count {
+  font-size: 0.8125rem;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.text-file-preview .preview-text {
+  max-height: min(55vh, 40rem);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.text-file-preview mark {
+  background: #dec066;
+  color: #1f2021;
+}
+.text-file-preview mark[data-current='true'] {
+  background: #66a2de;
+  color: #1f2021;
+  outline: 1px solid currentColor;
+}
+.file-search-status {
+  display: grid;
+  gap: 0.25rem;
+  margin-block: 0.5rem;
+}
