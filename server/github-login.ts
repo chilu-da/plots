@@ -88,8 +88,18 @@ export async function renewLoginSession<E extends GitHubLoginEnv>(c: Context<Aut
     )
       .bind(now + sessionAge * 1000, WORKSPACE, digest, now, now + renewalWindow)
       .run()
-    if (result.meta.changes === 1) {
-      setCookie(c, sessionCookie, token, { ...cookieOptions, maxAge: sessionAge })
+    if (result.meta.changes !== 0 && result.meta.changes !== 1) return
+    // Re-read the same still-valid row even if it was already fresh. A previous
+    // renewal may have committed but its response failed to reach this browser.
+    const current = await DB.prepare(
+      'SELECT expires FROM login_sessions WHERE workspace=? AND token=? AND expires>?',
+    )
+      .bind(WORKSPACE, digest, Date.now())
+      .first<{ expires: number }>()
+    if (!current || !Number.isSafeInteger(current.expires)) return
+    const remaining = Math.min(sessionAge, Math.floor((current.expires - Date.now()) / 1000))
+    if (remaining > 0) {
+      setCookie(c, sessionCookie, token, { ...cookieOptions, maxAge: remaining })
     }
   } catch {
     // Renewal problems must not break an otherwise valid, already authorized request.

@@ -57,11 +57,11 @@ function setup(t: TestContext) {
 function cookie(res: Response) {
   return res.headers.getSetCookie().find(s => s.startsWith('__Host-plot-session='))
 }
-function assertPersistent(res: Response, expected: string) {
+function assertPersistent(res: Response, expected: string, seconds = maxAge) {
   const saved = cookie(res)
   assert.ok(saved)
   assert.equal(saved.split(';')[0], '__Host-plot-session=' + expected)
-  assert.match(saved, new RegExp('(?:^|;\\s*)Max-Age=' + maxAge + '(?:;|$)', 'i'))
+  assert.match(saved, new RegExp('(?:^|;\\s*)Max-Age=' + seconds + '(?:;|$)', 'i'))
   assert.match(saved, /;\s*Path=\/(?:;|$)/i)
   assert.match(saved, /;\s*Secure(?:;|$)/i)
   assert.match(saved, /;\s*HttpOnly(?:;|$)/i)
@@ -81,7 +81,7 @@ test('valid pre-change eight-hour session is renewed during app startup, survive
   s.advance(7 * day)
   const revisit = await s.session()
   assert.equal(revisit.status, 200)
-  assert.equal(cookie(revisit), undefined)
+  assertPersistent(revisit, token, 173 * 86400)
   assert.equal(s.expiration(), s.now() + 173 * day)
   s.advance(143 * day)
   const renewal = await s.session()
@@ -148,14 +148,16 @@ test('explicit logout deletes DB row and cookie', async t => {
   assert.equal((await s.session()).status, 401)
 })
 
-test('simultaneous valid renewals extend one database row once and set cookie only on the confirmed write', async t => {
+test('simultaneous valid renewals extend one row once and resync both cookies to the same live expiry', async t => {
   const s = setup(t)
   s.seed(s.now() + day)
+  s.raw.exec('CREATE TABLE renewal_count (n INTEGER); INSERT INTO renewal_count VALUES(0); CREATE TRIGGER mock_session_update AFTER UPDATE OF expires ON login_sessions BEGIN UPDATE renewal_count SET n=n+1; END;')
   const responses = await Promise.all([s.session(), s.session()])
   assert.ok(responses.every(r => r.status === 200))
   const renewed = responses.filter(r => cookie(r))
-  assert.equal(renewed.length, 1)
-  assertPersistent(renewed[0], token)
+  assert.equal(renewed.length, 2)
+  for (const response of renewed) assertPersistent(response, token)
+  assert.equal(s.raw.prepare('SELECT n FROM renewal_count').get()?.n, 1)
   assert.equal(s.expiration(), s.now() + 180 * day)
 })
 
@@ -229,4 +231,35 @@ test('temporary renewal write failure does not invalidate the still-authorized s
   assert.equal(res.status,200)
   assert.equal(cookie(res),undefined)
   assert.equal(s.expiration(),s.now()+day)
+})
+
+test('renewal response lost after DB extension: a subsequent valid old cookie is resynchronized without extending DB again',async t=>{
+  const s=setup(t)
+  s.seed(s.now()+8*60*60*1000)
+  await s.session() // response is intentionally discarded, representing interruption
+  const expiry=s.expiration()
+  s.advance(60*60*1000)
+  const resync=await s.session()
+  assert.equal(resync.status,200)
+  assertPersistent(resync,token,maxAge-3600)
+  assert.equal(s.expiration(),expiry)
+  s.advance(9*60*60*1000)
+  assert.equal((await s.session()).status,200)
+})
+
+test('logout after update but before readback cannot return a new cookie or reactivate revoked row',async t=>{
+  const s=setup(t)
+  s.seed(s.now()+day)
+  const db:Database={
+    ...s.db,
+    prepare(sql){
+      if(sql.startsWith('SELECT expires FROM login_sessions')) s.raw.prepare('DELETE FROM login_sessions WHERE token=?').run(digest(token))
+      return s.db.prepare(sql)
+    },
+  }
+  const inFlight=await s.session(token,{},db)
+  assert.equal(inFlight.status,200)
+  assert.equal(cookie(inFlight),undefined)
+  assert.equal(s.expiration(),undefined)
+  assert.equal((await s.session()).status,401)
 })
