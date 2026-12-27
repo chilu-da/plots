@@ -8,6 +8,7 @@ import {
   githubIdentity,
   githubLoginEnabled,
   githubLoginRoutes,
+  renewLoginSession,
   type GitHubLoginEnv,
 } from './github-login.ts'
 import { type Context, type Database, type Keys, fail, sql } from './store.ts'
@@ -144,7 +145,7 @@ app.route(
   '/api/collab',
   collaboration<Env>(authenticate, (env) => ({ db: env.DB, keys: env })),
 )
-app.route('/', api<Env>(authenticate))
+app.route('/', api<Env>(authenticate, renewLoginSession))
 export default {
   fetch(req: Request, env: Env) {
     const path = new URL(req.url).pathname

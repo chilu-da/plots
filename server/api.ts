@@ -1,6 +1,6 @@
 import { enabled as gasEnabled, gasState, gasStorage, completeCacheSQL, markGasEntry } from './gas.ts'
 import { listResources, selectedDriveFile } from './resources.ts'
-import { Hono } from 'hono'
+import { Hono, type Context as HonoContext } from 'hono'
 import { gigafileMetadata } from './gigafile.ts'
 import { bodyLimit } from 'hono/body-limit'
 import { HTTPException } from 'hono/http-exception'
@@ -14,7 +14,10 @@ import { drivePreview } from './drive-preview.ts'
 import { accountRoutes, type AuthContext } from './accounts.ts'
 import { connectedDrive, connectionStatus, integrationRoutes } from './integrations.ts'
 
-export function api<E extends object>(auth: (req: Request, env: E) => Promise<Context>) {
+export function api<E extends object>(
+  auth: (req: Request, env: E) => Promise<Context>,
+  afterSession?: (c: HonoContext<AuthContext<E>>) => Promise<void>,
+) {
   const app = new Hono<AuthContext<E>>()
   app.onError((e, c) => {
     if (e instanceof HTTPException) return c.json({ error: e.message }, e.status)
@@ -72,6 +75,7 @@ export function api<E extends object>(auth: (req: Request, env: E) => Promise<Co
       .bind(1)
       .first<{ generation: string }>()
     if (!replica) fail(503, 'データベースの初期設定が必要です。')
+    await afterSession?.(c)
     return c.json({
       generation: replica.generation,
       workspace: s.workspace,

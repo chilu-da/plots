@@ -6,6 +6,7 @@ import { parse } from 'hono/utils/cookie'
 import { base64url, createRemoteJWKSet, jwtVerify } from 'jose'
 import { z } from 'zod'
 import type { Database } from './store.ts'
+import type { AuthContext } from './accounts.ts'
 
 export interface GitHubLoginEnv {
   DB: Database
@@ -34,7 +35,9 @@ const firebaseKeys = createRemoteJWKSet(
 const stateCookie = '__Host-plot-oauth'
 const sessionCookie = '__Host-plot-session'
 const cookieOptions = { secure: true, httpOnly: true, sameSite: 'Lax', path: '/' } as const
-const sessionAge = 8 * 60 * 60
+// Persistent browser session; refresh during authorized app startup only when near expiry.
+const sessionAge = 180 * 24 * 60 * 60
+const renewalWindow = 30 * 24 * 60 * 60 * 1000
 const tokenFormat = /^[A-Za-z0-9_-]{43}$/
 const random = () => base64url.encode(crypto.getRandomValues(new Uint8Array(32)))
 const hash = async (value: string) =>
@@ -56,6 +59,42 @@ export async function githubIdentity(req: Request, env: GitHubLoginEnv) {
   )
     .bind(env.WORKSPACE, await hash(token), Date.now())
     .first<{ subject: string; email: string }>()
+}
+
+// Called only after the /api/session handler's ordinary authentication, authorization
+// and workspace-scope validation. Never issue a session from this renewal path.
+export async function renewLoginSession<E extends GitHubLoginEnv>(c: Context<AuthContext<E>>) {
+  const { WORKSPACE, SITE_ORIGIN, DB } = c.env
+  const url = new URL(c.req.url)
+  const site = c.req.header('sec-fetch-site')
+  if (
+    !WORKSPACE ||
+    !SITE_ORIGIN ||
+    url.origin !== SITE_ORIGIN ||
+    url.pathname !== '/api/session' ||
+    c.req.method !== 'GET' ||
+    (site && site !== 'same-origin' && site !== 'none') ||
+    (c.req.header('origin') && c.req.header('origin') !== SITE_ORIGIN)
+  ) return
+  const token = getCookie(c, sessionCookie)
+  if (!token || !tokenFormat.test(token)) return
+  try {
+    const digest = await hash(token)
+    const now = Date.now()
+    // An atomic conditional UPDATE cannot revive a deleted or expired session;
+    // concurrent renewals also cannot repeatedly update a fresh expiry.
+    const result = await DB.prepare(
+      'UPDATE login_sessions SET expires=? WHERE workspace=? AND token=? AND expires>? AND expires<=?',
+    )
+      .bind(now + sessionAge * 1000, WORKSPACE, digest, now, now + renewalWindow)
+      .run()
+    if (result.meta.changes === 1) {
+      setCookie(c, sessionCookie, token, { ...cookieOptions, maxAge: sessionAge })
+    }
+  } catch {
+    // Renewal problems must not break an otherwise valid, already authorized request.
+    // Without a confirmed update, preserve the original browser cookie and DB lifetime.
+  }
 }
 
 async function githubUser(accessToken: string) {
