@@ -18,11 +18,11 @@ const app = preflight.match(/host = '([^']+)\.chilu\.dev', worker = '([^']+)'/)?
 assert.ok(['plot','tier-table'].includes(app));
 const isPlot = app === 'plot';
 const host = app + '.chilu.dev';
-const account = 'b'.repeat(32);
-const db = '12345678-1234-1234-1234-123456789012';
-const zone = 'f'.repeat(32);
-const wid = 'c'.repeat(32);
-const domainId = 'd'.repeat(32);
+const account = '7f8c51064926b430c21ea0198dd7782b'; // Mock identity pins only; test fetch is synthetic.
+const db = 'f68b22ee-6e6c-4b46-9fd3-6ed3d4b7b1af';
+const zone = 'acf425b3fd4eca77ab7871dc6b473ad7';
+const wid = '1e736eb3537549fdbf498b2fbe8ccb59';
+const domainId = 'b6b455be8ee6a6e65a5302e98c425856df983437';
 const env = {
   DESTINATION_ACCOUNT_ID:account, EXPECTED_ACCOUNT_ID:account, DESTINATION_STORAGE_ID:db,
   EXPECTED_STORAGE_ID:db, EXPECTED_D1_NAME:app+'-db', EXPECTED_WORKER_ID:'NEW',
@@ -55,6 +55,8 @@ function keyFor(url) {
   if(p.endsWith('/zones')) return url.searchParams.has('name')?'zone':'allZones';
   if(p.endsWith('/workers/domains')) return url.searchParams.has('hostname')?'hostDomains':'serviceDomains';
   if(p.endsWith('/workers/workers')) return 'workers';
+  if(p.endsWith('/workers/workers/plot')) return 'directWorker';
+  if(p.endsWith('/workers/domains/'+domainId)) return 'directDomain';
   if(p.endsWith('/dns_records')) return url.searchParams.get('name.exact')==='*.chilu.dev'?'wild':'dns';
   if(p.endsWith('/workers/routes')) return 'routes';
   if(p.endsWith('/settings')) return 'settings';
@@ -150,6 +152,80 @@ await deny('Workers inventory did not report zero per_page',c=>c.override.worker
 await allow('new independently verified destination',()=>{});
 await allow('existing identity, bindings, aliases and previews verified',existing);
 await allow('publish from pinned private deployment with exact auth, schema and workspace',publishReady);
+
+// Existing production custom domain update is separate from first publish.
+const dnsId='f6fa314fb2e784d8d6a12fa2e9d8b828';
+const managedDns={id:dnsId,name:host,type:'AAAA',content:'100::',proxied:true,ttl:1,meta:{}};
+function updateReady(c,op='update') {
+  publishReady(c);
+  existing(c);
+  c.e.RELEASE_OPERATION=op;
+  c.answers.workers[0].deployed_on='2026-12-27T00:00:00Z';
+  c.answers.workers[0].subdomain={enabled:false,previews_enabled:false};
+  c.answers.directDomain=structuredClone(domain);
+  c.answers.directWorker=structuredClone(c.answers.workers[0]);
+  c.answers.dns=[structuredClone(managedDns)];
+}
+for(const op of ['update-check','update']) await test('existing Plot '+op+' requires exact direct domain, Worker, pinned managed DNS, auth and schema',async()=>{
+  const a=await attempt(c=>updateReady(c,op));
+  await a.action(); assert.equal(a.c.creates,0);
+  assert.ok(a.c.requests.includes('directDomain')&&a.c.requests.includes('directWorker')&&a.c.requests.includes('query'));
+  assert.deepEqual(a.config().routes,[{pattern:host,custom_domain:true}]);
+  assert.equal(a.config().account_id,account);assert.equal(a.config().d1_databases[0].database_id,db);
+  assert.equal(a.config().workers_dev,false);assert.equal(a.config().preview_urls,false);
+});
+await allow('observed Worker direct read may have strict null/no-message success',c=>{updateReady(c);c.override.directWorker=b=>({...b,errors:null,messages:null});});
+for(const [label,change] of [
+  ['NEW',c=>c.e.EXPECTED_WORKER_ID='NEW'],
+  ['wrong immutable pin',c=>c.e.EXPECTED_WORKER_ID='b'.repeat(32)],
+  ['old account',c=>c.e.DESTINATION_ACCOUNT_ID=c.e.EXPECTED_ACCOUNT_ID='e8e79c1a939bb7254e5f5f210626ddef'],
+  ['unapproved database',c=>c.e.DESTINATION_STORAGE_ID=c.e.EXPECTED_STORAGE_ID='12345678-1234-1234-1234-123456789012'],
+  ['domain absent',c=>{c.answers.hostDomains=[];c.answers.serviceDomains=[];}],
+  ['domain wrong immutable id',c=>{c.answers.hostDomains[0].id='wrong';c.answers.serviceDomains[0].id='wrong';}],
+  ['foreign domain',c=>c.answers.hostDomains[0].service='another'],
+  ['additional alias',c=>c.answers.serviceDomains.push({...domain,id:'other',hostname:'another.chilu.dev'})],
+  ['direct domain mismatch',c=>c.answers.directDomain.hostname='another.chilu.dev'],
+  ['direct domain different ID',c=>c.answers.directDomain.id='another'],
+  ['direct domain preview enabled',c=>c.answers.directDomain.previews_enabled=true],
+  ['direct Worker mismatch',c=>c.answers.directWorker.id='b'.repeat(32)],
+  ['direct Worker refs missing',c=>delete c.answers.directWorker.references],
+  ['direct Worker refs mismatch',c=>c.answers.directWorker.references.domains[0].id='other'],
+  ['direct Worker refs dependency',c=>c.answers.directWorker.references.queues.push({name:'other'})],
+  ['direct Worker subdomain unknown',c=>delete c.answers.directWorker.subdomain],
+  ['direct Worker subdomain enabled',c=>c.answers.directWorker.subdomain.enabled=true],
+  ['direct Worker bad envelope',c=>c.override.directWorker=b=>({...b,errors:null,messages:['warning']})],
+  ['ordinary route',c=>c.answers.routes=[{pattern:'plot.chilu.dev/*',script:'other'}]],
+  ['wildcard route',c=>c.answers.routes=[{pattern:'*.chilu.dev/*',script:'other'}]],
+  ['DNS absent',c=>c.answers.dns=[]],
+  ['DNS extra',c=>c.answers.dns.push({...managedDns,id:'another'})],
+  ['DNS record replaced',c=>c.answers.dns[0].id='another'],
+  ['DNS hostname differs',c=>c.answers.dns[0].name='other.chilu.dev'],
+  ['ordinary AAAA',c=>c.answers.dns[0].content='2001:db8::1'],
+  ['DNS type changed',c=>c.answers.dns[0].type='A'],
+  ['DNS not proxied',c=>c.answers.dns[0].proxied=false],
+  ['DNS ttl changed',c=>c.answers.dns[0].ttl=60],
+  ['DNS metadata changed',c=>c.answers.dns[0].meta={managed_by_apps:true}],
+  ['DNS metadata missing',c=>delete c.answers.dns[0].meta],
+  ['auth missing',c=>c.answers.settings.bindings=c.answers.settings.bindings.filter(b=>b.name!=='GITHUB_LOGIN_CLIENT_SECRET')],
+  ['auth pin mismatched',c=>c.e.EXPECTED_GITHUB_OWNER_ID_SHA256='a'.repeat(64)],
+  ['schema pending',c=>c.pending=true],
+  ['workspace absent',c=>c.missingWorkspace=true],
+  ['wrong existing DB binding',c=>c.answers.settings.bindings.find(b=>b.name==='DB').database_id='wrong'],
+]) await deny('existing Plot update rejects '+label,c=>{updateReady(c);change(c);});
+await deny('first publish remains private-only even with pinned managed DNS',c=>updateReady(c,'publish'));
+await deny('ordinary preflight does not accept managed DNS implicitly',c=>updateReady(c,'preflight'));
+
+await test('explicit update step only deploys once and verifies same routed identity before and after',()=>{
+  const step=wf.split('      - name: Update pinned existing Plot without database mutations\n')[1].split('      - name:')[0];
+  assert.match(step,/if: inputs\.operation == 'update'/);
+  assert.equal([...step.matchAll(/wrangler deploy --config wrangler\.chilu-dev\.json --keep-vars/g)].length,1);
+  const command='node "$RUNNER_TEMP/chilu-preflight.mjs"';
+  assert.ok(step.indexOf(command)<step.indexOf('wrangler deploy'));
+  assert.ok(step.lastIndexOf(command)>step.indexOf('wrangler deploy'));
+  assert.doesNotMatch(step,/migrations apply|d1 execute|dns.*delete|workers.*delete|time-travel restore/);
+  assert.equal([...wf.matchAll(/if: inputs\.operation == 'update-check'/g)].length,0,'update-check only executes shared checks and dry run');
+});
+
 await deny('publish rejects NEW even with schema/workspace ready',c=>c.e.RELEASE_OPERATION='publish');
 await deny('publish rejects a foreign identity',c=>{publishReady(c);c.e.EXPECTED_WORKER_ID='a'.repeat(32)});
 await deny('publish rejects existing public domain',c=>{publishReady(c);existing(c)});

@@ -1,0 +1,45 @@
+name: Verify deployed Plot version (read-only)
+on:
+  workflow_dispatch:
+    inputs:
+      deployed_sha:
+        description: 'Exact current main SHA already confirmed in the completed update run'
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: plot-chilu-dev
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Require the exact deployed main commit (never an arbitrary ref)
+        env:
+          DEPLOYED_SHA: ${{ inputs.deployed_sha }}
+        run: |
+          [[ "$DEPLOYED_SHA" =~ ^[0-9a-f]{40}$ && "$DEPLOYED_SHA" == "$GITHUB_SHA" ]] || { echo 'The verified deployed commit must match current main'; exit 1; }
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Assert checkout matches the immutable workflow commit
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+      - name: Run read-only verifier and route guard synthetic tests
+        run: node --test tests/chilu-deploy-workflow.test.mjs tests/plot-update-check.test.mjs
+      - name: Build exact audited deployed source
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Inspect only public Plot home assets and auth contracts
+        env:
+          EXPECTED_FIREBASE_API_KEY_SHA256: ${{ vars.CHILU_VERIFIED_FIREBASE_API_KEY_SHA256 }}
+          EXPECTED_FIREBASE_PROJECT_ID_SHA256: ${{ vars.CHILU_VERIFIED_FIREBASE_PROJECT_ID_SHA256 }}
+          EXPECTED_FIREBASE_APP_ID_SHA256: ${{ vars.CHILU_VERIFIED_FIREBASE_APP_ID_SHA256 }}
+        run: node .github/scripts/plot-update-check.mjs dist

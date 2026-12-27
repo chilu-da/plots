@@ -3,11 +3,11 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: 'Read-only by default; migrate, private bootstrap and publish are separate operations'
+        description: 'Read-only by default; migration, first publication and already-published update are separate operations'
         required: true
         default: preflight
         type: choice
-        options: [preflight, migrate, bootstrap, publish]
+        options: [preflight, migrate, bootstrap, publish, update-check, update]
       account_id:
         description: 'Cloudflare account ID that owns chilu.dev'
         required: true
@@ -39,7 +39,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck && pnpm test && pnpm build
       - name: Regression-test migration guards (mock API only)
-        run: node --test tests/chilu-deploy-workflow.test.mjs
+        run: node --test tests/chilu-deploy-workflow.test.mjs tests/plot-update-check.test.mjs
       - name: Verify the destination account, storage, and domain
         env:
           DESTINATION_ACCOUNT_ID: ${{ inputs.account_id }}
@@ -77,8 +77,14 @@ jobs:
             const workersList = listing === 'paged' && (init.method === undefined || init.method === 'GET') &&
               (resourcePath === listBase + 'domains' || resourcePath === listBase + 'workers');
             const nullEnvelope = workersList && data?.errors === null && data?.messages === null;
+            // The two identity observations accepted null envelopes only for the
+            // exact scoped Worker reads. Never accept null on a write or any other GET.
+            const directWorkerRead = ['update','update-check'].includes(process.env.RELEASE_OPERATION) &&
+              listing === 'none' && (init.method === undefined || init.method === 'GET') &&
+              path === listBase + 'workers/plot';
+            const directClean = directWorkerRead && data?.errors === null && data?.messages === null;
             const clean = Array.isArray(data?.errors) && data.errors.length === 0;
-            if (response.ok !== true || data?.success !== true || !(clean || nullEnvelope) || !Object.hasOwn(data, 'result')) throw new Error('Cloudflare preflight failed (HTTP ' + response.status + ') at ' + path);
+            if (response.ok !== true || data?.success !== true || !(clean || nullEnvelope || directClean) || !Object.hasOwn(data, 'result')) throw new Error('Cloudflare preflight failed (HTTP ' + response.status + ') at ' + path);
             if (listing !== 'none' && !Array.isArray(data.result)) throw new Error('Unexpected list result at ' + path);
             // Page-number metadata is required for paginated endpoints. Routes are documented as unpaginated.
             const i = data.result_info;
@@ -119,7 +125,8 @@ jobs:
             throw new Error('Custom domain ownership, service aliases, or previews are ambiguous; refusing changes');
           
           const operation = process.env.RELEASE_OPERATION;
-          if (!['preflight','migrate','bootstrap','publish'].includes(operation)) throw new Error('Unknown release operation');
+          if (!['preflight','migrate','bootstrap','publish','update-check','update'].includes(operation)) throw new Error('Unknown release operation');
+          const updating = operation === 'update-check' || operation === 'update';
           const bootstrap = operation === 'bootstrap';
           const phase = process.env.BOOTSTRAP_PHASE ?? '';
           const reserved = process.env.BOOTSTRAP_CREATED_ID ?? '';
@@ -138,19 +145,39 @@ jobs:
             throw new Error('Private bootstrap requires an independently verified NEW Worker and no domains');
           if (operation === 'publish' && (expectedWorker === 'NEW' || domains.length !== 0))
             throw new Error('Public release requires the independently pinned private Worker with no existing custom domain');
+          if (updating) {
+            if (account !== '7f8c51064926b430c21ea0198dd7782b' || storage !== 'f68b22ee-6e6c-4b46-9fd3-6ed3d4b7b1af' ||
+                zoneId !== 'acf425b3fd4eca77ab7871dc6b473ad7' || expectedWorker !== '1e736eb3537549fdbf498b2fbe8ccb59' ||
+                domains.length !== 1 || domains[0].id !== 'b6b455be8ee6a6e65a5302e98c425856df983437')
+              throw new Error('Update requires the already published, independently pinned Plot account, database, zone, Worker and domain');
+            const directDomain = await request('/accounts/' + account + '/workers/domains/' + encodeURIComponent(domains[0].id));
+            if (!validDomain(directDomain) || directDomain.id !== domains[0].id)
+              throw new Error('Direct domain lookup does not match the existing Plot binding');
+          }
           const privateCheck = bootstrap && ['verify-empty','verify-deployed'].includes(phase);
           if (expectedWorker === 'NEW' && !privateCheck) {
             if (names.length !== 0 || domains.length !== 0) throw new Error('Worker expected absent, but the name or hostname is already in use');
           } else {
             if (names.length !== 1 || names[0].id !== (privateCheck ? reserved : expectedWorker)) throw new Error('The existing Worker identity does not match the independently verified ID');
             const existing = names[0];
+            if (updating) {
+              const directWorker = await request(workerPrefix + 'workers/plot');
+              if (directWorker?.id !== expectedWorker || directWorker.name !== worker ||
+                  directWorker.subdomain?.enabled !== false || directWorker.subdomain.previews_enabled !== false)
+                throw new Error('Direct Worker identity or routing status mismatch');
+              const directRefs = directWorker.references;
+              if (!directRefs || !Array.isArray(directRefs.domains) || directRefs.domains.length !== 1 ||
+                  !directRefs.domains.some(d => d.id === domains[0].id && d.hostname === host && d.zone_id === zoneId) ||
+                  ['dispatch_namespace_outbounds','durable_objects','queues','workers'].some(k => !Array.isArray(directRefs[k]) || directRefs[k].length))
+                throw new Error('Direct Worker references are not consistent with the pinned domain');
+            }
             // A Worker serving other integrations cannot safely be overwritten by this deployment.
             const refs = existing.references;
             if (!refs || !Array.isArray(refs.domains) || refs.domains.length !== domains.length ||
                 refs.domains.some(d => !domains.some(s => s.id === d.id && s.hostname === d.hostname && s.zone_id === d.zone_id)) ||
                 ['dispatch_namespace_outbounds','durable_objects','queues','workers'].some(k => !Array.isArray(refs[k]) || refs[k].length))
               throw new Error('Existing Worker dependencies/aliases are not proven safe');
-            if ((privateCheck || operation === 'publish') && (existing.subdomain?.enabled !== false || existing.subdomain.previews_enabled !== false))
+            if ((privateCheck || operation === 'publish' || updating) && (existing.subdomain?.enabled !== false || existing.subdomain.previews_enabled !== false))
               throw new Error('Private Worker must have both subdomain and previews disabled');
             if (phase === 'verify-empty') {
               if (existing.deployed_on !== null) throw new Error('Reserved Worker already has or cannot prove absence of a deployment');
@@ -167,7 +194,7 @@ jobs:
                   settings.bindings.some(b => b.type !== 'd1' && !['plain_text','secret_text','json'].includes(b.type) && !(b.type === 'assets' && b.name === 'ASSETS')) ||
                   settings.bindings.some(b => b.name === 'ASSETS' && b.type !== 'assets'))
                 throw new Error('Existing Worker has an unverified or conflicting binding');
-              if (operation === 'publish') {
+              if (operation === 'publish' || updating) {
                 if (typeof existing.deployed_on !== 'string' || !Number.isFinite(Date.parse(existing.deployed_on)))
                   throw new Error('Publish requires a verified private bootstrap deployment');
                 const auth = new Map(settings.bindings.map(b => [b.name,b]));
@@ -209,7 +236,17 @@ jobs:
               throw new Error('Additional or ambiguous zones may have normal routes to this Worker; manual review required');
           }
           const dns = await paged('/zones/' + zoneId + '/dns_records?name.exact=' + host + '&per_page=100');
-          if (!Array.isArray(dns) || dns.length !== 0) throw new Error('An explicit DNS record exists. Stop for human DNS and custom-domain ownership review; never replace it automatically');
+          if (updating) {
+            // Observed in read-only runs 52035983570 and 52036231115, and verified
+            // against the already-active custom-domain API and Worker in the dashboard.
+            // No additional, drifted or ordinary user DNS records are accepted.
+            const record = dns[0];
+            if (dns.length !== 1 || record?.id !== 'f6fa314fb2e784d8d6a12fa2e9d8b828' ||
+                record.name !== host || record.type !== 'AAAA' || record.content !== '100::' ||
+                record.proxied !== true || record.ttl !== 1 || !record.meta || typeof record.meta !== 'object' ||
+                Array.isArray(record.meta) || Object.keys(record.meta).length !== 0)
+              throw new Error('The independently pinned managed DNS placeholder differs; no DNS changes allowed');
+          } else if (!Array.isArray(dns) || dns.length !== 0) throw new Error('An explicit DNS record exists. Stop for human DNS and custom-domain ownership review; never replace it automatically');
           if (!domains.length) {
             const wildcard = await paged('/zones/' + zoneId + '/dns_records?name.exact=' + encodeURIComponent('*.chilu.dev') + '&per_page=100');
             if (!Array.isArray(wildcard) || wildcard.length) throw new Error('New hostname could shadow existing wildcard DNS; manual review required');
@@ -224,7 +261,7 @@ jobs:
           }
           const workspace = process.env.PLOT_WORKSPACE_ID;
           if (!workspace || workspace !== process.env.EXPECTED_WORKSPACE_ID || !/^[A-Za-z0-9_-]{1,80}$/.test(workspace)) throw new Error('Workspace ID must match the independently verified CHILU_VERIFIED_WORKSPACE_ID');
-          if (operation === 'publish' || bootstrap) {
+          if (operation === 'publish' || bootstrap || updating) {
             const sql = async (query, params = []) => {
               const result = await request('/accounts/' + account + '/d1/database/' + storage + '/query', {method: 'POST', body: JSON.stringify({sql: query, params})});
               if (!Array.isArray(result) || result.length !== 1 || result[0].success !== true || !Array.isArray(result[0].results)) throw new Error('D1 read-only readiness check failed');
@@ -343,6 +380,30 @@ jobs:
         run: |
           node "$RUNNER_TEMP/chilu-preflight.mjs"
           pnpm exec wrangler deploy --config wrangler.chilu-dev.json --keep-vars --message "chilu.dev ${GITHUB_SHA}"
+      - name: Update pinned existing Plot without database mutations
+        if: inputs.operation == 'update'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CHILU_DEPLOY_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ inputs.account_id }}
+          DESTINATION_ACCOUNT_ID: ${{ inputs.account_id }}
+          EXPECTED_D1_NAME: ${{ vars.CHILU_VERIFIED_STORAGE_NAME }}
+          EXPECTED_ACCOUNT_ID: ${{ vars.CHILU_VERIFIED_ACCOUNT_ID }}
+          EXPECTED_STORAGE_ID: ${{ vars.CHILU_VERIFIED_STORAGE_ID }}
+          EXPECTED_WORKER_ID: ${{ vars.CHILU_VERIFIED_WORKER_ID }}
+          RELEASE_OPERATION: ${{ inputs.operation }}
+          DESTINATION_STORAGE_ID: ${{ inputs.storage_id }}
+          EXPECTED_WORKSPACE_ID: ${{ vars.CHILU_VERIFIED_WORKSPACE_ID }}
+          PLOT_WORKSPACE_ID: ${{ inputs.workspace_id }}
+          EXPECTED_GITHUB_LOGIN_CLIENT_ID_SHA256: ${{ vars.CHILU_VERIFIED_GITHUB_LOGIN_CLIENT_ID_SHA256 }}
+          EXPECTED_GITHUB_OWNER_ID_SHA256: ${{ vars.CHILU_VERIFIED_GITHUB_OWNER_ID_SHA256 }}
+          EXPECTED_FIREBASE_API_KEY_SHA256: ${{ vars.CHILU_VERIFIED_FIREBASE_API_KEY_SHA256 }}
+          EXPECTED_FIREBASE_PROJECT_ID_SHA256: ${{ vars.CHILU_VERIFIED_FIREBASE_PROJECT_ID_SHA256 }}
+          EXPECTED_FIREBASE_APP_ID_SHA256: ${{ vars.CHILU_VERIFIED_FIREBASE_APP_ID_SHA256 }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          node "$RUNNER_TEMP/chilu-preflight.mjs"
+          pnpm exec wrangler deploy --config wrangler.chilu-dev.json --keep-vars --message "update chilu.dev ${GITHUB_SHA}"
+          node "$RUNNER_TEMP/chilu-preflight.mjs"
       - name: Verify published home, build, favicon, and non-mutating access
         if: inputs.operation == 'publish'
         env:
@@ -395,3 +456,10 @@ jobs:
           appendFileSync(process.env.GITHUB_STEP_SUMMARY, 'Automated checks passed: home, title, build assets, theme favicon, auth status, anonymous API denial.\n' +
             '**Final release NOT verified:** the owner must complete a real login at the new origin, confirm /api/session identifies the intended owner/workspace, and verify known data via read-only app operations (e.g. /api/changes). This workflow neither performs login nor handles credentials. Do not update links or mark migration complete until the owner verification passes.\n');
           CHILU_RELEASE
+      - name: Verify updated Plot home, build, favicon, and non-mutating access
+        if: inputs.operation == 'update'
+        env:
+          EXPECTED_FIREBASE_API_KEY_SHA256: ${{ vars.CHILU_VERIFIED_FIREBASE_API_KEY_SHA256 }}
+          EXPECTED_FIREBASE_PROJECT_ID_SHA256: ${{ vars.CHILU_VERIFIED_FIREBASE_PROJECT_ID_SHA256 }}
+          EXPECTED_FIREBASE_APP_ID_SHA256: ${{ vars.CHILU_VERIFIED_FIREBASE_APP_ID_SHA256 }}
+        run: node .github/scripts/plot-update-check.mjs dist
