@@ -37,7 +37,9 @@ const sessionCookie = '__Host-plot-session'
 const cookieOptions = { secure: true, httpOnly: true, sameSite: 'Lax', path: '/' } as const
 // Persistent browser session; refresh during authorized app startup only when near expiry.
 const sessionAge = 180 * 24 * 60 * 60
-const renewalWindow = 30 * 24 * 60 * 60 * 1000
+// Renew at most about once per day when the app is revisited, retaining
+// roughly 179–180 idle days after its last authorized use.
+const renewalWindow = 179 * 24 * 60 * 60 * 1000
 const tokenFormat = /^[A-Za-z0-9_-]{43}$/
 const random = () => base64url.encode(crypto.getRandomValues(new Uint8Array(32)))
 const hash = async (value: string) =>
