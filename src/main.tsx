@@ -34,6 +34,7 @@ import {
   setSharedData,
 } from './data'
 import { Settings, applyTheme, sections as settingsSections } from './settings'
+import { normalizeLegacySettingsPath } from './settings-route'
 import { Button, Empty, Heading, Icon, Editor, available, link } from './ui'
 import { Collection, Overview, Projects, Tasks, sections } from './lists'
 import { Files } from './files'
@@ -259,7 +260,12 @@ function Page({ d, hash, shared }: { d: Data; hash: string; shared?: SharedFrame
     </>
   )
 }
-const current = () => location.hash.slice(1) || '/projects'
+const current = () => {
+  const hash = location.hash.slice(1) || '/projects'
+  const next = normalizeLegacySettingsPath(hash)
+  if (next !== hash) history.replaceState(history.state, '', '#' + next)
+  return next
+}
 function frameKey(hash: string) {
   const [path, query] = hash.split('?')
   const params = new URLSearchParams(query)
