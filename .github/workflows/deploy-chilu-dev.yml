@@ -1,4 +1,4 @@
-name: Inspect pinned Plot routing (read only)
+name: Inspect pinned Plot DNS metadata (read only)
 on: workflow_dispatch
 permissions: {}
 jobs:
@@ -7,7 +7,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Read fixed published Plot domain and DNS metadata only
+      - name: Classify metadata on the one pinned Plot DNS record from list and direct GET
         env:
           ACCOUNT: ${{ vars.CHILU_VERIFIED_ACCOUNT_ID }}
           STORAGE: ${{ vars.CHILU_VERIFIED_STORAGE_ID }}
@@ -15,36 +15,43 @@ jobs:
           TOKEN: ${{ secrets.CHILU_DEPLOY_TOKEN }}
         run: |
           node --input-type=module <<'READ'
+          import {createHash} from 'node:crypto';
           const {ACCOUNT:a,STORAGE:s,WORKER:w,TOKEN:t}=process.env;
-          const host='plot.chilu.dev',z='acf425b3fd4eca77ab7871dc6b473ad7';
+          const host='plot.chilu.dev',z='acf425b3fd4eca77ab7871dc6b473ad7',id='f6fa314fb2e784d8d6a12fa2e9d8b828';
           if(a!=='7f8c51064926b430c21ea0198dd7782b'||s!=='f68b22ee-6e6c-4b46-9fd3-6ed3d4b7b1af'||w!=='1e736eb3537549fdbf498b2fbe8ccb59'||!t)throw Error('Destination mismatch');
-          const base='/accounts/'+a+'/workers/', list=['domains?hostname='+host,'domains?service=plot'];
+          const root='/zones/'+z+'/dns_records';
+          const allowedPaths=[root+'?name.exact='+host+'&per_page=100',root+'/'+id];
           const read=async path=>{
+            if(!allowedPaths.includes(path))throw Error('Unexpected read-only path');
             const r=await fetch('https://api.cloudflare.com/client/v4'+path,{method:'GET',redirect:'error',headers:{Authorization:'Bearer '+t,Accept:'application/json'}});
             const j=await r.json();
-            if(!r.ok||j?.success!==true||!(Array.isArray(j.errors)&&j.errors.length===0||j.errors===null&&j.messages===null)||!Object.hasOwn(j,'result'))throw Error('Unexpected read-only envelope');
+            if(!r.ok||j?.success!==true||!Array.isArray(j.errors)||j.errors.length!==0||!Object.hasOwn(j,'result'))throw Error('Unexpected read-only DNS envelope');
             return j;
           };
-          const complete=j=>{
-            const i=j.result_info,n=j.result?.length,keys=new Set(['page','count','total_count','per_page','total_pages']);
-            if(!Array.isArray(j.result)||!i||typeof i!=='object'||Array.isArray(i)||Object.keys(i).some(k=>!keys.has(k))||i.page!==1||i.total_count!==n||i.count!==n||!Number.isSafeInteger(i.per_page)||i.per_page<n||Object.hasOwn(i,'total_pages')&&!(i.total_pages===1||!n&&i.total_pages===0))throw Error('Incomplete list');
-            return j.result;
+          const list=await read(allowedPaths[0]),d=await read(allowedPaths[1]),i=list.result_info;
+          if(!Array.isArray(list.result)||list.result.length!==1||i?.page!==1||i?.count!==1||i?.total_count!==1||!Number.isSafeInteger(i.per_page)||i.per_page<1||i.total_pages!==1||
+            Object.keys(i).some(k=>!['page','count','total_count','per_page','total_pages'].includes(k)))throw Error('Incomplete scoped DNS list');
+          const shape=q=>({id:q?.id===id,name:q?.name===host,type:q?.type==='AAAA',placeholder:q?.content==='100::',proxied:q?.proxied===true,
+            ttl:q?.ttl===1,locked:typeof q?.locked==='boolean'?q.locked:null,proxiable:typeof q?.proxiable==='boolean'?q.proxiable:null});
+          const inspect=m=>{
+            const rawKind=m===null?'null':Array.isArray(m)?'array':typeof m;
+            let obj=m,parsed=false;
+            if(typeof m==='string'){
+              try { obj=JSON.parse(m); parsed=true; } catch {}
+            }
+            if(!obj||typeof obj!=='object'||Array.isArray(obj))return {rawKind,parsed,plain:false};
+            const keys=Object.keys(obj).sort();
+            const allowed=['auto_added','managed_by_apps','managed_by_argo_tunnel','source','managed_by_worker','managed_by_workers','managed_by_product','managed_by','read_only','locked','cloudflare_managed','worker','worker_id'];
+            const known=Object.fromEntries(keys.filter(k=>allowed.includes(k)).map(k=>[k,{
+              kind:obj[k]===null?'null':Array.isArray(obj[k])?'array':typeof obj[k],
+              ...(typeof obj[k]==='boolean'?{value:obj[k]}:{}),
+              ...(typeof obj[k]==='string'?{workerKind:['worker','workers','Worker','Workers','workers_custom_domain','workers-custom-domain','custom_domain','custom-domain'].includes(obj[k]),exactWorkerId:obj[k]===w,exactWorkerName:obj[k]==='plot'}:{})
+            }]));
+            const unknown=keys.filter(k=>!allowed.includes(k));
+            return {rawKind,parsed,plain:true,keyCount:keys.length,known,unknownCount:unknown.length,unknownKeyHash:createHash('sha256').update(JSON.stringify(unknown)).digest('hex')};
           };
-          const entries=await Promise.all(list.map(x=>read(base+x)));
-          const [d,aliases]=entries.map(complete);
-          const valid=q=>q?.hostname===host&&q.service==='plot'&&q.zone_id===z&&q.zone_name==='chilu.dev'&&q.environment==='production'&&q.enabled===true&&q.previews_enabled===false&&typeof q.id==='string'&&q.id.length>0&&q.id.length<160;
-          if(d.length!==1||aliases.length!==1||!valid(d[0])||!valid(aliases[0])||d[0].id!==aliases[0].id)throw Error('Unverified domain alias');
-          const dId=d[0].id;
-          const one=await read(base+'domains/'+encodeURIComponent(dId));
-          if(!valid(one.result)||one.result.id!==dId)throw Error('Domain direct identity mismatch');
-          console.log('DOMAIN '+JSON.stringify({domainId:dId,host,zone:z,service:'plot',directLookup:true,errorsNull:one.errors===null,messagesNull:one.messages===null}));
-          const inventory=complete(await read(base+'workers?page=1&per_page=100'));
-          const worker=inventory.filter(q=>q.name==='plot');
-          if(worker.length!==1||worker[0].id!==w)throw Error('Worker identity mismatch');
-          const direct=(await read(base+'workers/plot')).result;
-          if(direct?.id!==w||direct?.name!=='plot')throw Error('Worker direct identity mismatch');
-          const refs=worker[0].references;
-          console.log('WORKER '+JSON.stringify({id:w,referencesMatch:refs?.domains?.length===1&&refs.domains[0]?.id===dId&&refs.domains[0]?.hostname===host&&refs.domains[0]?.zone_id===z,dev:worker[0].subdomain?.enabled,previews:worker[0].subdomain?.previews_enabled}));
-          const dns=complete(await read('/zones/'+z+'/dns_records?name.exact='+host+'&per_page=100'));
-          console.log('DNS '+JSON.stringify({count:dns.length,each:dns.map(q=>({id:q.id,name:q.name===host,type:q.type,contentExactPlaceholder:q.content==='100::',contentType:typeof q.content,contentLength:typeof q.content==='string'?q.content.length:null,proxied:q.proxied,ttl:q.ttl,meta:Object.fromEntries(['auto_added','managed_by_apps','managed_by_argo_tunnel','source'].filter(k=>Object.hasOwn(q.meta??{},k)).map(k=>[k,typeof q.meta[k]==='boolean'?q.meta[k]:typeof q.meta[k]]))}))}));
+          const aRecord=list.result[0],bRecord=d.result;
+          const A=shape(aRecord),B=shape(bRecord),am=inspect(aRecord.meta),bm=inspect(bRecord.meta);
+          if(!['id','name','type','placeholder','proxied','ttl'].every(k=>A[k]===true&&B[k]===true))throw Error('Pinned record shape changed');
+          console.log('DNS-PROOF '+JSON.stringify({list:A,direct:B,metadataList:am,metadataDirect:bm,metadataExact:JSON.stringify(am)===JSON.stringify(bm)}));
           READ
