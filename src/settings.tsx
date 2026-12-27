@@ -11,7 +11,6 @@ import {
   ClockCounterClockwise,
   HardDrive,
   Gear,
-  ShieldCheck,
   UserCircle,
 } from '@phosphor-icons/react'
 import { type Entry } from '../shared/model'
@@ -25,7 +24,6 @@ export const sections = {
   backup: 'バックアップ',
   account: 'アカウント',
   connections: '連携',
-  permissions: '権限',
   audit: '変更履歴',
 } as const
 const sectionIcons = {
@@ -35,13 +33,12 @@ const sectionIcons = {
   backup: Archive,
   account: UserCircle,
   connections: Gear,
-  permissions: ShieldCheck,
   audit: ClockCounterClockwise,
 } satisfies Record<keyof typeof sections, typeof CircleHalf>
 const groups: { name: string; keys: (keyof typeof sections)[] }[] = [
   { name: '表示', keys: ['appearance'] },
   { name: 'データ', keys: ['storage', 'sync', 'backup'] },
-  { name: 'ワークスペース', keys: ['connections', 'account', 'permissions', 'audit'] },
+  { name: 'ワークスペース', keys: ['connections', 'account', 'audit'] },
 ]
 const themes = { system: 'システム設定', light: 'ライト', dark: 'ダーク' }
 type Theme = keyof typeof themes
@@ -176,7 +173,6 @@ export function Settings({ d, section }: { d: Data; section?: string }) {
   useEffect(() => {
     navigator.storage?.estimate().then((x) => estimate(x.usage))
   }, [])
-  const role = { owner: '所有者', viewer: '閲覧者', editor: '編集者' }[session.role]
   const storage = {
     local: 'この Mac',
     gas: 'Google Drive（Apps Script）',
@@ -186,7 +182,6 @@ export function Settings({ d, section }: { d: Data; section?: string }) {
   const values: Record<string, string> = {
     appearance: themes[theme],
     storage,
-    permissions: role,
     sync: d.pending.length ? '未送信 ' + d.pending.length + '件' : d.last ? date(d.last) : '',
   }
   const title = sections[section as keyof typeof sections]
@@ -290,16 +285,6 @@ export function Settings({ d, section }: { d: Data; section?: string }) {
       {section === 'backup' && isOwner() && <Backup d={d} />}
       {section === 'audit' && isOwner() && <Audit d={d} />}
       {section === 'account' && <Account />}
-      {section === 'permissions' && (
-        <>
-          <div className="line">
-            権限<span>{role}</span>
-          </div>
-          <div className="line">
-            外部操作<span>{session.actions ? '許可' : '無効'}</span>
-          </div>
-        </>
-      )}
       {section === 'connections' && <IntegrationSettings />}
     </div>
   )

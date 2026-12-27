@@ -319,8 +319,17 @@ test('アカウントメニューで名前を編集して保存できる', async
 test('設定項目のアイコンと階層を戻る操作', async ({ page }) => {
   await page.goto('/#/settings')
   const rows = page.locator('main a.line')
-  await expect(rows).toHaveCount(8)
-  await expect(rows.locator('.setting-name > svg[aria-hidden=true]')).toHaveCount(8)
+  await expect(rows).toHaveCount(7)
+  await expect(rows.locator('.setting-name > svg[aria-hidden=true]')).toHaveCount(7)
+  expect(await rows.evaluateAll((items) => items.map((item) => item.getAttribute('href')))).toEqual([
+    '#/settings/appearance',
+    '#/settings/storage',
+    '#/settings/sync',
+    '#/settings/backup',
+    '#/settings/connections',
+    '#/settings/account',
+    '#/settings/audit',
+  ])
   await rows.filter({ hasText: '外観' }).click()
   const back = page.getByRole('link', { name: '設定に戻る', exact: true })
   await expect(back).toHaveText('')
@@ -334,6 +343,52 @@ test('設定項目のアイコンと階層を戻る操作', async ({ page }) => 
     .getByRole('link', { name: 'ホーム', exact: true })
     .click()
   await expect(page).toHaveURL(/#\/projects$/)
+})
+
+test('独立した権限設定だけを廃止し、旧URLを設定一覧へ戻す', async ({ page }) => {
+  const settings = page.getByRole('main')
+  const originalViewport = page.viewportSize()
+  // Test both navigation layouts even when only one browser engine is available.
+  for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport)
+    for (const path of [
+      '/#/settings/permissions',
+      '/#/settings/permissions?legacy=1',
+      '/#/settings/permissions/detail?legacy=1',
+    ]) {
+      await page.goto(path)
+      await expect(page).toHaveURL(/#\/settings$/)
+      await expect(page.getByRole('heading', { name: '設定', exact: true })).toBeVisible()
+      await expect(settings.locator('a.line')).toHaveCount(7)
+      await expect(settings.locator('[data-area="permissions"]')).toHaveCount(0)
+      await expect(settings.getByText('外部操作', { exact: true })).toHaveCount(0)
+      await width(page)
+    }
+  }
+  if (originalViewport) await page.setViewportSize(originalViewport)
+  // Direct hash changes replace the obsolete entry rather than creating a back-button loop.
+  await page.goto('/#/settings/appearance')
+  await expect(page.getByRole('heading', { name: '外観', exact: true })).toBeVisible()
+  await page.evaluate(() => {
+    location.hash = '/settings/permissions'
+  })
+  await expect(page).toHaveURL(/#\/settings$/)
+  await page.goBack()
+  await expect(page).toHaveURL(/#\/settings\/appearance$/)
+  // Do not change unrelated URLs or the account's read-only role.
+  await page.goto('/#/settings/permissions-other')
+  await expect(page).toHaveURL(/#\/settings\/permissions-other$/)
+  await page.goto('/#/settings/account')
+  await expect(settings.locator('.line').filter({ hasText: '権限' })).toContainText('所有者')
+  // The existing project member/share entry is deliberately not the removed settings UI.
+  const name = '権限メニュー回帰 ' + crypto.randomUUID()
+  await create(page, name)
+  await projectAction(page, name, 'メンバー')
+  await expect(page).toHaveURL(/#\/p\/[^/]+\/members$/)
+  await expect(page.getByRole('button', { name: 'リンクを発行' })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'プロジェクト内' })).toBeVisible()
+  await tab(page, 'チャット').click()
+  await expect(page).toHaveURL(/#\/p\/[^/]+\/chat$/)
 })
 
 test('ゴミ箱で複数選択、一括完全削除、確認キャンセル、再読み込み', async ({ page: p, browser }) => {
