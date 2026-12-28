@@ -6,7 +6,6 @@ import {
   ArrowClockwise,
   ArrowsClockwise,
   CaretRight,
-  Check,
   CircleHalf,
   ClockCounterClockwise,
   HardDrive,
@@ -40,16 +39,12 @@ const groups: { name: string; keys: (keyof typeof sections)[] }[] = [
   { name: 'データ', keys: ['storage', 'sync', 'backup'] },
   { name: 'ワークスペース', keys: ['connections', 'account', 'audit'] },
 ]
-const themes = { system: 'システム設定', light: 'ライト', dark: 'ダーク' }
+const themes = { dark: 'ダーク' }
 type Theme = keyof typeof themes
-const system = matchMedia('(prefers-color-scheme: dark)')
-const getTheme = () => (localStorage.getItem('theme') || 'system') as Theme
+const getTheme = (): Theme => 'dark'
 export function applyTheme() {
-  const theme = getTheme()
-  const dark = theme === 'dark' || (theme === 'system' && system.matches)
-  document.documentElement.classList.toggle('dark', dark)
+  document.documentElement.classList.add('dark')
 }
-system.addEventListener('change', applyTheme)
 function Conflict({ i, remote }: { i: Entry; remote: Entry }) {
   return (
     <div className="my-5">
@@ -168,7 +163,7 @@ function Backup({ d }: { d: Data }) {
   )
 }
 export function Settings({ d, section }: { d: Data; section?: string }) {
-  const [theme, set] = useState(getTheme)
+  const theme = getTheme()
   const [used, estimate] = useState<number>()
   useEffect(() => {
     navigator.storage?.estimate().then((x) => estimate(x.usage))
@@ -217,22 +212,7 @@ export function Settings({ d, section }: { d: Data; section?: string }) {
             </section>
           )
         })}
-      {section === 'appearance' &&
-        Object.entries(themes).map(([v, l]) => (
-          <button
-            className="line"
-            key={v}
-            aria-pressed={v === theme}
-            onClick={() => {
-              localStorage.setItem('theme', v)
-              applyTheme()
-              set(v as Theme)
-            }}
-          >
-            {l}
-            {v === theme && <Check />}
-          </button>
-        ))}
+      {section === 'appearance' && <div className="line">テーマ<span>ダーク</span></div>}
       {section === 'sync' && (
         <>
           <div className="line">

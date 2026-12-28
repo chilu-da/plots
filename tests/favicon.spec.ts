@@ -47,7 +47,7 @@ test('ログイン・設定・プロジェクト・共有も同じPlotアイコ�
     await page.goto('/' + hash)
     await checkIcon(page, 'dark')
     await page.emulateMedia({ colorScheme: 'light' })
-    await checkIcon(page, 'light')
+    await checkIcon(page, 'dark')
   }
 })
 
