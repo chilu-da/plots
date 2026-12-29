@@ -1,41 +1,71 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
-import { CaretLeft, CaretRight, MagnifyingGlass, X } from '@phosphor-icons/react'
+import {
+  ArrowsOut,
+  ArrowsIn,
+  CaretLeft,
+  CaretRight,
+  MagnifyingGlass,
+  Minus,
+  Plus,
+  X,
+} from '@phosphor-icons/react'
 import type { Entry } from '../shared/model'
-import { readFile } from './data'
-import { openPDF, pdfTexts } from './document-text'
+import { readPreviewFile } from './document-cache'
+import { openPDF, pdfIndex, warmPDF } from './document-text'
 import { maxTextBytes, containsText } from './text-search'
 import { Icon, Search } from './ui'
 
 export function PDFPreview({ file, blob, find = '' }: { file?: Entry; blob?: Blob; find?: string }) {
   const [pdf, setPDF] = useState<PDFDocumentProxy>()
+  const [source, setSource] = useState<Blob>()
   const [page, setPage] = useState(1)
   const [query, setQuery] = useState(find)
   const [search, setSearch] = useState(!!find)
-  const [started, setStarted] = useState(!!find)
   const [texts, setTexts] = useState<string[]>([])
   const [error, setError] = useState('')
   const [indexError, setIndexError] = useState(false)
   const [indexing, setIndexing] = useState(false)
+  const [rendered, setRendered] = useState(false)
+  const [full, setFull] = useState(false)
+  const [zoom, setZoom] = useState(1)
   const canvas = useRef<HTMLCanvasElement>(null)
+  const dialog = useRef<HTMLDialogElement>(null)
+  const area = useRef<HTMLDivElement>(null)
+  const button = useRef<HTMLButtonElement>(null)
+  const [width, setWidth] = useState(0)
+  useEffect(() => {
+    if (full) dialog.current?.showModal()
+    else if (button.current && document.activeElement === document.body) button.current.focus()
+    return () => {
+      if (full) dialog.current?.close()
+    }
+  }, [full])
   useEffect(() => {
     let active = true
     let doc: PDFDocumentProxy | undefined
     setPDF(undefined)
+    setSource(undefined)
     setPage(1)
     setTexts([])
     setError('')
     setIndexError(false)
+    setRendered(false)
+    setFirstPaint(false)
     if (file && (file.bytes || 0) > maxTextBytes) {
       setError('16 MiBを超えるPDFはダウンロードして開いてください。')
       return
     }
-    void (blob ? Promise.resolve(blob) : readFile(file!))
-      .then(openPDF)
-      .then((p) => {
+    // Fetch the viewer code in parallel with the verified file.
+    void Promise.all([blob ? Promise.resolve(blob) : readPreviewFile(file!), warmPDF()])
+      .then(async ([data]) => {
+        const p = await openPDF(data)
         doc = p
-        if (active) setPDF(p)
-        else void p.destroy()
+        if (active) {
+          setSource(data)
+          setPDF(p)
+        } else void p.destroy()
       })
       .catch(() => {
         if (active) setError('PDFを読み込めませんでした。')
@@ -46,21 +76,42 @@ export function PDFPreview({ file, blob, find = '' }: { file?: Entry; blob?: Blo
     }
   }, [file?.hash, blob])
   useEffect(() => {
-    if (!pdf || !canvas.current) return
+    if (!pdf || !area.current) return
+    const target = area.current
+    const measure = () => setWidth(Math.round(target.clientWidth))
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(target)
+    return () => observer.disconnect()
+  }, [pdf, full])
+  useEffect(() => {
+    if (!pdf || !canvas.current || !width) return
     let active = true
     let cancel: (() => void) | undefined
     const target = canvas.current
+    setRendered(false)
     void pdf
       .getPage(page)
-      .then((p) => {
+      .then(async (p) => {
         if (!active) return
         const base = p.getViewport({ scale: 1 })
-        const viewport = p.getViewport({ scale: Math.min(2, 2400 / Math.max(base.width, base.height)) })
+        const displayWidth = Math.min(width, full ? 1200 : width) * zoom
+        const scale = Math.min(
+          (displayWidth * Math.min(devicePixelRatio || 1, 2)) / base.width,
+          2400 / Math.max(base.width, base.height),
+        )
+        const viewport = p.getViewport({ scale })
         target.width = Math.ceil(viewport.width)
         target.height = Math.ceil(viewport.height)
+        target.style.width = displayWidth + 'px'
         const task = p.render({ canvas: target, viewport })
         cancel = () => task.cancel()
-        return task.promise
+        await task.promise
+        if (active) {
+          setRendered(true)
+          // Fetch the adjacent page metadata without rendering it.
+          if (page < pdf.numPages) void pdf.getPage(page + 1).catch(() => {})
+        }
       })
       .catch(() => {
         if (active) setError('ページを表示できませんでした。')
@@ -69,15 +120,27 @@ export function PDFPreview({ file, blob, find = '' }: { file?: Entry; blob?: Blo
       active = false
       cancel?.()
     }
-  }, [pdf, page])
+  }, [pdf, page, width, full, zoom])
+  // First paint takes priority. Extract only for a genuine search, update results
+  // as pages finish, and reuse the index already prepared by global search.
+  const needed = !!query.trim() && search
+  const [firstPaint, setFirstPaint] = useState(false)
   useEffect(() => {
-    if (!pdf || !started || texts.length === pdf.numPages) return
+    if (rendered) setFirstPaint(true)
+  }, [rendered])
+  useEffect(() => {
+    if (!source || !needed || !firstPaint) return
     let active = true
+    const index = pdfIndex(source)
+    setTexts([...index.pages])
+    setIndexError(false)
     setIndexing(true)
-    void pdfTexts(pdf)
-      .then((result) => {
-        if (active) setTexts(result)
-      })
+    const listener = (pages: string[]) => {
+      if (active) setTexts(pages)
+    }
+    index.listeners.add(listener)
+    void index.promise
+      .then(listener)
       .catch(() => {
         if (active) setIndexError(true)
       })
@@ -86,23 +149,28 @@ export function PDFPreview({ file, blob, find = '' }: { file?: Entry; blob?: Blo
       })
     return () => {
       active = false
+      index.listeners.delete(listener)
     }
-  }, [pdf, started, texts.length])
+  }, [source, needed, firstPaint])
   const hits = query.trim() ? texts.flatMap((t, i) => (containsText(t, query) ? [i + 1] : [])) : []
-  const hitKey = hits.join(',')
+  const firstHit = hits[0]
   useEffect(() => {
-    if (hitKey) setPage(Number(hitKey.split(',')[0]))
-  }, [hitKey, query])
+    if (firstHit) setPage(firstHit)
+  }, [firstHit, query])
   function move(delta: number) {
-    if (!hits.length) return
     const at = hits.indexOf(page)
-    setPage(hits[at < 0 ? (delta > 0 ? 0 : hits.length - 1) : (at + delta + hits.length) % hits.length])
+    if (hits.length)
+      setPage(
+        hits[at < 0 ? (delta > 0 ? 0 : hits.length - 1) : (at + delta + hits.length) % hits.length],
+      )
   }
-  if (error) return <p role="alert">{error}</p>
-  if (!pdf) return <p role="status">読み込み中</p>
-  return (
-    <div className="pdf-preview">
-      <div className="file-find">
+  const content = error ? (
+    <p role="alert">{error}</p>
+  ) : !pdf ? (
+    <p role="status">読み込み中</p>
+  ) : (
+    <>
+      <div className="file-find pdf-toolbar">
         <Icon label="前のページ" disabled={page === 1} onClick={() => setPage((p) => p - 1)}>
           <CaretLeft />
         </Icon>
@@ -114,12 +182,19 @@ export function PDFPreview({ file, blob, find = '' }: { file?: Entry; blob?: Blo
         </Icon>
         <Icon
           label={search ? 'ファイル内検索を閉じる' : 'ファイル内検索を開く'}
-          onClick={() => {
-            setSearch((v) => !v)
-            setStarted(true)
-          }}
+          onClick={() => setSearch((v) => !v)}
         >
           {search ? <X /> : <MagnifyingGlass />}
+        </Icon>
+        <Icon
+          label="縮小"
+          disabled={zoom <= 0.5}
+          onClick={() => setZoom((z) => Math.max(0.5, z - 0.25))}
+        >
+          <Minus />
+        </Icon>
+        <Icon label="拡大" disabled={zoom >= 3} onClick={() => setZoom((z) => Math.min(3, z + 0.25))}>
+          <Plus />
         </Icon>
       </div>
       {search && (
@@ -132,21 +207,55 @@ export function PDFPreview({ file, blob, find = '' }: { file?: Entry; blob?: Blo
             <CaretRight />
           </Icon>
           <small role="status">
-            {indexing
-              ? '本文を検索中'
-              : indexError
-                ? '本文を取得できませんでした'
-                : query.trim()
-                  ? hits.length + 'ページ'
-                  : ''}
+            {indexError
+              ? '本文を取得できませんでした'
+              : query.trim()
+                ? indexing && !hits.length
+                  ? '本文を検索中'
+                  : hits.length + 'ページ'
+                : ''}
           </small>
         </div>
       )}
-      <canvas
-        ref={canvas}
-        style={{ display: 'block', width: '100%', height: 'auto', background: 'white' }}
-        aria-label={page + 'ページ'}
-      />
-    </div>
+      <div ref={area} className="pdf-page-area">
+        <canvas
+          ref={canvas}
+          aria-label={page + 'ページ'}
+          style={{ visibility: rendered ? 'visible' : 'hidden' }}
+        />
+      </div>
+    </>
+  )
+  return (
+    <>
+      <div className="pdf-preview">
+        <div className="pdf-expand">
+          <Icon ref={button} label="全画面表示" onClick={() => setFull(true)}>
+            <ArrowsOut />
+          </Icon>
+        </div>
+        {!full && content}
+      </div>
+      {full &&
+        createPortal(
+          <dialog
+            className="pdf-fullscreen"
+            ref={dialog}
+            aria-label="PDF全画面表示"
+            onCancel={(e) => {
+              e.preventDefault()
+              setFull(false)
+            }}
+          >
+            <div className="pdf-expand">
+              <Icon label="全画面表示を終了" onClick={() => setFull(false)}>
+                <ArrowsIn />
+              </Icon>
+            </div>
+            {content}
+          </dialog>,
+          document.body,
+        )}
+    </>
   )
 }

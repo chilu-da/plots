@@ -291,7 +291,7 @@ export async function addFile(
   }
   return (await store([data], [{ hash, blob: file }]))[0]
 }
-export async function readFile(i: Entry) {
+export async function readFile(i: Entry, stream = false) {
   if (linkedGigafileFile(i)) problem('ギガファイル便からダウンロードしてください。')
   if (!i.hash) problem('Google Driveから元のファイルを開いてください。')
   if (sharedData) {
@@ -316,7 +316,7 @@ export async function readFile(i: Entry) {
   const parts: Blob[] = []
   let pos = 0
   do {
-    const res = await fetch('/api/blobs/' + i.hash + '?pos=' + pos, {
+    const res = await fetch('/api/blobs/' + i.hash + (stream ? '' : '?pos=' + pos), {
       redirect: 'error',
       headers: { 'X-Projects-Scope': scope() },
     })

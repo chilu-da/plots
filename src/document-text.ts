@@ -9,11 +9,13 @@ function compactJapanese(text: string) {
   )
 }
 
+export const warmPDF = () => import('pdfjs-dist')
+
 export async function openPDF(blob: Blob) {
-  const pdfjs = await import('pdfjs-dist')
+  const [pdfjs, data] = await Promise.all([warmPDF(), blob.arrayBuffer()])
   pdfjs.GlobalWorkerOptions.workerSrc = '/assets/document/pdf.worker.min.mjs'
   return pdfjs.getDocument({
-    data: await blob.arrayBuffer(),
+    data,
     cMapUrl: '/assets/document/cmaps/',
     cMapPacked: true,
     standardFontDataUrl: '/assets/document/standard_fonts/',
@@ -25,15 +27,18 @@ export async function openPDF(blob: Blob) {
 // Limit image memory and serialize OCR, so several simultaneous searches cannot
 // spawn several large WASM engines on a phone.
 let ocrQueue: Promise<unknown> = Promise.resolve()
+let engine: Awaited<ReturnType<(typeof import('tesseract.js'))['createWorker']>> | undefined
+let idle: ReturnType<typeof setTimeout> | undefined
 export function recognizeImage(image: Blob | HTMLCanvasElement): Promise<string> {
   const work = ocrQueue.then(async () => {
+    clearTimeout(idle)
     const { createWorker } = await import('tesseract.js')
-    const worker = await createWorker(['jpn', 'eng'], 1, {
+    const worker = (engine ??= await createWorker(['jpn', 'eng'], 1, {
       workerPath: '/assets/document/ocr/worker.min.js',
       corePath: '/assets/document/ocr/',
       langPath: '/assets/document/ocr/',
       workerBlobURL: false,
-    })
+    }))
     try {
       let input = image
       if (image instanceof Blob) {
@@ -50,8 +55,16 @@ export function recognizeImage(image: Blob | HTMLCanvasElement): Promise<string>
         }
       }
       return compactJapanese((await worker.recognize(input)).data.text)
-    } finally {
+    } catch (error) {
+      engine = undefined
       await worker.terminate()
+      throw error
+    } finally {
+      if (engine === worker)
+        idle = setTimeout(() => {
+          engine = undefined
+          void worker.terminate()
+        }, 30000)
     }
   })
   ocrQueue = work.catch(() => {})
@@ -89,15 +102,38 @@ export async function pdfTexts(pdf: PDFDocumentProxy, onPage?: (page: number, te
   return texts
 }
 
-export async function extractDocumentText(blob: Blob, file: { name: string; mime?: string }) {
-  if (isPDFFormat(file)) {
-    const pdf = await openPDF(blob)
+type PDFIndex = {
+  pages: string[]
+  promise: Promise<string[]>
+  listeners: Set<(pages: string[]) => void>
+}
+const indices = new WeakMap<Blob, PDFIndex>()
+// A search result and its viewer share extraction for the exact same verified blob.
+export function pdfIndex(blob: Blob) {
+  const existing = indices.get(blob)
+  if (existing) return existing
+  const pages: string[] = []
+  const listeners = new Set<(pages: string[]) => void>()
+  const promise = openPDF(blob).then(async (pdf) => {
     try {
-      return (await pdfTexts(pdf)).join('\n\n')
+      return await pdfTexts(pdf, (n, text) => {
+        pages[n - 1] = text
+        listeners.forEach((listener) => listener([...pages]))
+      })
     } finally {
       await pdf.destroy()
     }
-  }
+  })
+  const index = { pages, promise, listeners }
+  indices.set(blob, index)
+  void promise.catch(() => {
+    if (indices.get(blob) === index) indices.delete(blob)
+  })
+  return index
+}
+
+export async function extractDocumentText(blob: Blob, file: { name: string; mime?: string }) {
+  if (isPDFFormat(file)) return (await pdfIndex(blob).promise).join('\n\n')
   if (isOCRFormat(file)) return recognizeImage(blob)
   return isTextFormat(file) || file.mime === 'text/plain' ? blob.text() : ''
 }

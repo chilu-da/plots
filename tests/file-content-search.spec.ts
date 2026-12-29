@@ -117,3 +117,26 @@ test('PDF本文とPNG/JPEGのOCRが検索結果に現れる', async ({ page }) =
     page.locator('.search-results').getByRole('link', { name: 'sample.pdf ファイル' }),
   ).toBeVisible({ timeout: 30000 })
 })
+
+test('PDFを全画面で閲覧し、拡大・縮小して元の画面へ戻れる', async ({ page }) => {
+  await page.goto('/#/files')
+  await page.getByLabel('ファイルを選択').setInputFiles({
+    name: 'fullscreen.pdf',
+    mimeType: 'application/pdf',
+    buffer: samplePDF('FULLSCREEN'),
+  })
+  await page.getByRole('button', { name: 'fullscreen.pdf', exact: true }).click()
+  await expect(page.locator('canvas[aria-label="1ページ"]')).toBeVisible({ timeout: 30000 })
+  await page.getByRole('button', { name: '全画面表示', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'PDF全画面表示' })
+  await expect(dialog).toBeVisible()
+  const canvas = dialog.locator('canvas')
+  await expect(canvas).toBeVisible({ timeout: 30000 })
+  const initial = await canvas.boundingBox()
+  await dialog.getByRole('button', { name: '拡大', exact: true }).click()
+  await expect.poll(async () => (await canvas.boundingBox())?.width || 0).toBeGreaterThan(initial!.width)
+  await dialog.getByRole('button', { name: '縮小', exact: true }).click()
+  await dialog.getByRole('button', { name: '全画面表示を終了' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.locator('canvas[aria-label="1ページ"]')).toBeVisible()
+})

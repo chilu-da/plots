@@ -1708,3 +1708,43 @@ body:has(#root > .app-header) {
   gap: 0.25rem;
   margin-block: 0.5rem;
 }
+
+
+.pdf-expand {
+  display: flex;
+  justify-content: flex-end;
+}
+.pdf-page-area {
+  width: 100%;
+  overflow: auto;
+  min-width: 0;
+}
+.pdf-page-area canvas {
+  display: block;
+  background: white;
+  height: auto;
+  max-width: none;
+  margin-inline: auto;
+}
+.pdf-fullscreen {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: max(12px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  background: var(--background);
+  color: var(--foreground);
+  border: none;
+}
+.pdf-fullscreen[open] {
+  display: flex;
+  flex-direction: column;
+}
+.pdf-fullscreen .pdf-page-area {
+  flex: 1;
+  min-height: 0;
+}
+.pdf-fullscreen::backdrop { background: var(--background); }

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { linkedDriveFile, type Entry } from '../shared/model'
-import { readFile, scope, isShared, isOwner } from './data'
+import { scope, isShared, isOwner } from './data'
+import { readPreviewFile } from './document-cache'
 import { extractDocumentText } from './document-text'
 import {
   containsText,
@@ -32,7 +33,7 @@ export function readDocumentText(file: Entry): Promise<string> {
       return extractDocumentText(await response.blob(), { name: file.name, mime })
     })
   }
-  if (isShared()) return readFile(file).then((b) => extractDocumentText(b, file))
+  if (isShared()) return readPreviewFile(file).then((b) => extractDocumentText(b, file))
   const key = JSON.stringify([scope(), file.id, file.hash, file.bytes, file.name, file.mime])
   const existing = cache.get(key)
   if (existing) {
@@ -41,7 +42,7 @@ export function readDocumentText(file: Entry): Promise<string> {
     return existing.promise
   }
   const bytes = (file.bytes || 0) * 2
-  const entry = { bytes, promise: readFile(file).then((b) => extractDocumentText(b, file)) }
+  const entry = { bytes, promise: readPreviewFile(file).then((b) => extractDocumentText(b, file)) }
   cache.set(key, entry)
   cachedBytes += bytes
   entry.promise.catch(() => {
