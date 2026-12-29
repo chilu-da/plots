@@ -44,7 +44,7 @@ test('アプリの初期化を待つ間だけ、選択した外観のPlotロゴ�
   }
 })
 
-test('保存済みのライト外観をモジュール読込前から反映する', async ({ page }) => {
+test('以前のライト外観が保存されていても起動時はダークに固定する', async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.addInitScript(() => localStorage.setItem('theme', 'light'))
   const module = gate()
@@ -55,8 +55,9 @@ test('保存済みのライト外観をモジュール読込前から反映す�
   try {
     await page.goto('/#/tasks', { waitUntil: 'commit' })
     const splash = page.getByRole('status', { name: 'Plotを読み込み中' })
-    await expect(splash.locator('.plot-symbol-light')).toBeVisible()
-    await expect(splash).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+    await expect(splash.locator('.plot-symbol-dark')).toBeVisible()
+    await expect(splash.locator('.plot-symbol-light')).toBeHidden()
+    await expect(splash).toHaveCSS('background-color', 'rgb(31, 32, 33)')
     module.release()
     await expect(page.locator('main[data-area="tasks"]')).toBeVisible()
     await expect(splash).toHaveCount(0)
