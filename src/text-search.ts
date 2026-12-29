@@ -4,12 +4,26 @@ import type { Entry } from '../shared/model.ts'
 export const maxTextBytes = 16 * 1024 * 1024
 
 export function isTextFormat(file: Pick<Entry, 'name' | 'mime'>) {
-  return /\.(txt|md|markdown)$/i.test(file.name) ||
+  return (
+    /\.(txt|md|markdown)$/i.test(file.name) ||
     /^(text\/plain|text\/markdown|text\/x-markdown)(?:;|$)/i.test(file.mime || '')
+  )
+}
+
+export function isPDFFormat(file: Pick<Entry, 'name' | 'mime'>) {
+  return /\.pdf$/i.test(file.name) || /^application\/pdf(?:;|$)/i.test(file.mime || '')
+}
+
+export function isOCRFormat(file: Pick<Entry, 'name' | 'mime'>) {
+  return /\.(png|jpe?g)$/i.test(file.name) || /^image\/(png|jpeg)(?:;|$)/i.test(file.mime || '')
+}
+
+export function isSearchableFormat(file: Pick<Entry, 'name' | 'mime'>) {
+  return isTextFormat(file) || isPDFFormat(file) || isOCRFormat(file)
 }
 
 export function isTextDocument(file: Pick<Entry, 'kind' | 'name' | 'mime' | 'hash' | 'bytes'>) {
-  return file.kind === 'file' && !!file.hash && isTextFormat(file)
+  return file.kind === 'file' && !!file.hash && isSearchableFormat(file)
 }
 
 export function searchableText(file: Pick<Entry, 'kind' | 'name' | 'mime' | 'hash' | 'bytes'>) {

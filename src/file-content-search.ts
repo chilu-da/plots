@@ -1,7 +1,14 @@
 import { useEffect, useState } from 'react'
 import { linkedDriveFile, type Entry } from '../shared/model'
 import { readFile, scope, isShared, isOwner } from './data'
-import { containsText, isTextDocument, isTextFormat, normalizeSearch, searchableText } from './text-search'
+import { extractDocumentText } from './document-text'
+import {
+  containsText,
+  isTextDocument,
+  isSearchableFormat,
+  normalizeSearch,
+  searchableText,
+} from './text-search'
 
 // Only authenticated, visible entries supplied by the current view can be searched.
 // Do not persist extracted contents outside the existing workspace-scoped file cache.
@@ -15,15 +22,18 @@ export function readDocumentText(file: Entry): Promise<string> {
     // Linked Drive files are owner-only and may change remotely without a Plot
     // version change. Use the same authenticated endpoint as the live preview.
     return fetch('/api/files/' + encodeURIComponent(file.id) + '/drive-preview', {
-      cache: 'no-store', redirect: 'error',
+      cache: 'no-store',
+      redirect: 'error',
       headers: { 'X-Projects': '1', 'X-Projects-Scope': scope() },
-    }).then(response => {
+    }).then(async (response) => {
       if (!response.ok) throw new Error('Google Drive preview unavailable')
-      return response.headers.get('X-Plot-Preview-Type') === 'text/plain' ? response.text() : ''
+      const mime = response.headers.get('X-Plot-Preview-Type') || ''
+      if (!mime || response.status === 204) return ''
+      return extractDocumentText(await response.blob(), { name: file.name, mime })
     })
   }
-  if (isShared()) return readFile(file).then((b) => b.text())
-  const key = JSON.stringify([scope(), file.id, file.hash, file.bytes])
+  if (isShared()) return readFile(file).then((b) => extractDocumentText(b, file))
+  const key = JSON.stringify([scope(), file.id, file.hash, file.bytes, file.name, file.mime])
   const existing = cache.get(key)
   if (existing) {
     cache.delete(key)
@@ -31,7 +41,7 @@ export function readDocumentText(file: Entry): Promise<string> {
     return existing.promise
   }
   const bytes = (file.bytes || 0) * 2
-  const entry = { bytes, promise: readFile(file).then((b) => b.text()) }
+  const entry = { bytes, promise: readFile(file).then((b) => extractDocumentText(b, file)) }
   cache.set(key, entry)
   cachedBytes += bytes
   entry.promise.catch(() => {
@@ -52,11 +62,20 @@ type SearchState = { key: string; matches: Set<string>; remaining: number; faile
 
 export function useFileContentSearch(entries: Entry[], query: string, enabled = true) {
   const term = enabled ? normalizeSearch(query.trim()) : ''
-  const candidates = term ? entries.filter(i => searchableText(i) || (isOwner() && linkedDriveFile(i) && isTextFormat(i))) : []
+  const candidates = term
+    ? entries.filter(
+        (i) => searchableText(i) || (isOwner() && linkedDriveFile(i) && isSearchableFormat(i)),
+      )
+    : []
   const skipped = term ? entries.filter((i) => isTextDocument(i) && !searchableText(i)).length : 0
   const [attempt, setAttempt] = useState(0)
   const key = term
-    ? JSON.stringify([scope(), term, attempt, candidates.map((i) => [i.id, i.hash, i.bytes])])
+    ? JSON.stringify([
+        scope(),
+        term,
+        attempt,
+        candidates.map((i) => [i.id, i.hash, i.bytes, i.name, i.mime, i.version]),
+      ])
     : ''
   const [result, setResult] = useState<SearchState>({
     key: '',

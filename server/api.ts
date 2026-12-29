@@ -35,9 +35,15 @@ export function api<E extends object>(
     c.header('X-Content-Type-Options', 'nosniff')
     c.header('Referrer-Policy', 'no-referrer')
     c.header('Cache-Control', 'private, no-store')
+    const documentWorker = [
+      '/assets/document/pdf.worker.min.mjs',
+      '/assets/document/ocr/worker.min.js',
+    ].includes(c.req.path)
     c.header(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+      "default-src 'self'; script-src 'self'" +
+        (documentWorker ? " 'wasm-unsafe-eval'" : '') +
+        "; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
     )
     const origin = c.req.header('origin')
     if (origin && origin !== new URL(c.req.url).origin) fail(403, '送信元が一致しません。')

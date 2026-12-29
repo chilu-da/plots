@@ -1,10 +1,23 @@
 import { useEffect, useState } from 'react'
 import { scope } from './data'
 import { Button } from './ui'
+import { PDFPreview } from './pdf-preview'
 import { TextPreview } from './text-preview'
 type View =
-  { kind: 'loading' | 'none' } | { kind: 'error' | 'text' | 'image'; value: string; csv?: boolean }
-export function DrivePreview({ id, name, file = false, find = '' }: { id: string; name: string; file?: boolean; find?: string }) {
+  | { kind: 'loading' | 'none' }
+  | { kind: 'pdf'; blob: Blob }
+  | { kind: 'error' | 'text' | 'image'; value: string; csv?: boolean }
+export function DrivePreview({
+  id,
+  name,
+  file = false,
+  find = '',
+}: {
+  id: string
+  name: string
+  file?: boolean
+  find?: string
+}) {
   const [view, setView] = useState<View>({ kind: 'loading' }),
     [revision, reload] = useState(0)
   useEffect(() => {
@@ -38,6 +51,9 @@ export function DrivePreview({ id, name, file = false, find = '' }: { id: string
             value: text,
             csv: r.headers.get('X-Plot-Preview-Format') === 'first-sheet-csv',
           })
+      } else if (type === 'application/pdf') {
+        const blob = await r.blob()
+        if (!ctrl.signal.aborted) setView({ kind: 'pdf', blob })
       } else if (/^image\/(png|jpeg|webp|avif|gif)$/.test(type)) {
         const blob = await r.blob()
         if (!ctrl.signal.aborted) {
@@ -69,6 +85,7 @@ export function DrivePreview({ id, name, file = false, find = '' }: { id: string
         </Button>
       </>
     )
+  if (view.kind === 'pdf') return <PDFPreview blob={view.blob} find={find} />
   if (view.kind === 'text')
     return (
       <>

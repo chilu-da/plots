@@ -4,14 +4,15 @@ import { previewTarget } from './preview-auth.ts'
 import { fail, get, sql, type Context } from './store.ts'
 
 const textLimit = 1024 * 1024,
-  imageLimit = 8 * textLimit
+  imageLimit = 8 * textLimit,
+  pdfLimit = 16 * textLimit
 const rasters = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif'])
 const nativeText = new Map([
   ['application/vnd.google-apps.document', 'text/plain'],
   ['application/vnd.google-apps.spreadsheet', 'text/csv'],
 ])
 function view(mime: string) {
-  return rasters.has(mime)
+  return mime === 'application/pdf' || rasters.has(mime)
     ? mime
     : mime.startsWith('text/') || mime === 'application/json' || nativeText.has(mime)
       ? 'text/plain'
@@ -27,13 +28,15 @@ function unsupported() {
 }
 async function deliver(response: Response, mime: string, csv = false) {
   if (!response.ok || !response.body) fail(502, 'ファイルの内容を読み込めませんでした。')
-  const limit = mime === 'text/plain' ? textLimit : imageLimit
+  const limit = mime === 'text/plain' ? textLimit : mime === 'application/pdf' ? pdfLimit : imageLimit
   const excess = () =>
     fail(
       413,
       mime === 'text/plain'
         ? '1 MiBを超えるテキストはプレビューできません。'
-        : '8 MiBを超える画像はプレビューできません。',
+        : mime === 'application/pdf'
+          ? '16 MiBを超えるPDFはプレビューできません。'
+          : '8 MiBを超える画像はプレビューできません。',
     )
   if (Number(response.headers.get('content-length')) > limit) {
     await response.body.cancel()
@@ -90,7 +93,10 @@ export async function drivePreview(c: Context, id: string, file = false) {
         fail(404, '同期済みのファイルが見つかりません。')
       const mime = view(file.mime || '')
       if (!mime) return unsupported()
-      if (file.bytes! > (mime === 'text/plain' ? textLimit : imageLimit))
+      if (
+        file.bytes! >
+        (mime === 'text/plain' ? textLimit : mime === 'application/pdf' ? pdfLimit : imageLimit)
+      )
         fail(413, 'ファイルが大きすぎるためプレビューできません。')
       return deliver(await gasStorage(c).read('gas:' + row.hash), mime)
     }

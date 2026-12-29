@@ -50,12 +50,13 @@ import { DrivePreview } from './drive-preview'
 import { isOwner } from './data'
 import { DetailPane } from './side-detail'
 import { useFileContentSearch, readDocumentText } from './file-content-search'
-import { searchableText } from './text-search'
+import { isPDFFormat, isOCRFormat, isTextFormat, searchableText } from './text-search'
+import { PDFPreview } from './pdf-preview'
 import { TextPreview } from './text-preview'
 import { FileSearchStatus } from './file-search-status'
 
 export function picture(file: Entry) {
-  return !!file.hash && /^image\/(jpeg|png|gif|webp|avif)$/.test(file.mime || '')
+  return !!file.hash && (isOCRFormat(file) || /^image\/(jpeg|png|gif|webp|avif)$/.test(file.mime || ''))
 }
 export function Picture({ file }: { file: Entry }) {
   const [url, set] = useState('')
@@ -64,7 +65,20 @@ export function Picture({ file }: { file: Entry }) {
       src = ''
     readFile(file)
       .then((b) => {
-        if (live) set((src = URL.createObjectURL(b.slice(0, b.size, file.mime))))
+        if (live)
+          set(
+            (src = URL.createObjectURL(
+              b.slice(
+                0,
+                b.size,
+                isOCRFormat(file)
+                  ? /\.png$/i.test(file.name) || file.mime === 'image/png'
+                    ? 'image/png'
+                    : 'image/jpeg'
+                  : file.mime,
+              ),
+            )),
+          )
       })
       .catch(() => set('error'))
     return () => {
@@ -94,7 +108,9 @@ function Preview({ i, close, find }: { i: Entry; close: () => void; find: string
   if (linkedDriveFile(i))
     return (
       <DetailPane title={i.name} onClose={close}>
-        {isOwner() && <DrivePreview key={i.id + ':' + i.version} id={i.id} name={i.name} file find={find} />}
+        {isOwner() && (
+          <DrivePreview key={i.id + ':' + i.version} id={i.id} name={i.name} file find={find} />
+        )}
         <Button asChild variant="secondary">
           <a href={i.url} target="_blank" rel="noreferrer">
             <ArrowSquareOut />
@@ -129,14 +145,14 @@ function BlobPreview({ i, close, find }: { i: Entry; close: () => void; find: st
       show(message(e))
     }
   }
-  const document = searchableText(i)
+  const document = searchableText(i) && isTextFormat(i)
   const plain = document || (/^(text\/|application\/json)/.test(i.mime || '') && i.bytes! <= 1024 * 1024)
   useEffect(() => {
     let active = true
     set(undefined)
     show('')
-    if (plain)
-      (document ? readDocumentText(i) : readFile(i).then((b) => b.text()))
+    if (plain || (find && isOCRFormat(i) && searchableText(i)))
+      (document || isOCRFormat(i) ? readDocumentText(i) : readFile(i).then((b) => b.text()))
         .then((value) => {
           if (active) set(value)
         })
@@ -146,11 +162,16 @@ function BlobPreview({ i, close, find }: { i: Entry; close: () => void; find: st
     return () => {
       active = false
     }
-  }, [i.id, i.hash, plain, document])
+  }, [i.id, i.hash, plain, document, find])
   return (
     <DetailPane title={i.name} onClose={close}>
-      {picture(i) ? (
-        <Picture file={i} />
+      {isPDFFormat(i) ? (
+        <PDFPreview file={i} find={find} />
+      ) : picture(i) ? (
+        <>
+          <Picture file={i} />
+          {find && text !== undefined && <TextPreview text={text} initialQuery={find} />}
+        </>
       ) : plain ? (
         text !== undefined ? (
           <TextPreview text={text} initialQuery={find} />

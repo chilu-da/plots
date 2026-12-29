@@ -198,6 +198,12 @@ test('Drive preview uses authorized linked IDs, exports Docs and first Sheets CS
   assert.equal(res.headers.get('X-Plot-Preview-Format'), 'first-sheet-csv')
   assert.ok(last.endsWith('/export?mimeType=text%2Fcsv'))
   mime = 'application/pdf'
+  res = await req(path)
+  assert.equal(res.status, 200)
+  assert.equal(res.headers.get('X-Plot-Preview-Type'), 'application/pdf')
+  assert.equal(res.headers.get('content-type'), 'application/octet-stream')
+  assert.ok(last.includes('alt=media'))
+  mime = 'application/zip'
   const before = bodyRead
   assert.equal((await req(path)).status, 204)
   assert.equal(bodyRead, before)
