@@ -1,5 +1,14 @@
 import { createRoot } from 'react-dom/client'
-import { lazy, Suspense, useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react'
+import {
+  Component,
+  type ReactNode,
+  lazy,
+  Suspense,
+  useEffect,
+  useLayoutEffect,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import {
   SidebarSimple,
   Tray,
@@ -92,6 +101,25 @@ const pages = [
   ['settings/audit', '変更履歴', ClockCounterClockwise],
   ['trash', 'ゴミ箱', Trash],
 ] as const
+// A stale home-screen tab can request an editor chunk from an older deployment.
+// Keep navigation alive; retry against the current shell without clearing local drafts.
+class NoteErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+  render() {
+    if (!this.state.failed) return this.props.children
+    return (
+      <div role="alert" className="empty">
+        <p>メモを開けませんでした。</p>
+        <Button variant="secondary" onClick={() => window.location.reload()}>
+          再読み込み
+        </Button>
+      </div>
+    )
+  }
+}
 function Side({ d, path, close }: { d: Data; path: string; close?: () => void }) {
   return (
     <nav className="side" aria-label="サブメニュー">
@@ -271,9 +299,11 @@ function Page({ d, hash, shared }: { d: Data; hash: string; shared?: SharedFrame
                 note.noteFormat === 'board' ? (
                   <Canvas d={d} p={p} selected={selected} boardId={note.id} />
                 ) : (
-                  <Suspense fallback={<Empty>読み込み中</Empty>}>
-                    <NoteEditor i={note} d={d} />
-                  </Suspense>
+                  <NoteErrorBoundary key={note.id}>
+                    <Suspense fallback={<Empty>読み込み中</Empty>}>
+                      <NoteEditor i={note} d={d} />
+                    </Suspense>
+                  </NoteErrorBoundary>
                 )
               ) : (
                 <Empty>メモが見つかりません</Empty>
