@@ -172,7 +172,7 @@ test('オフライン編集、同時変更の保護、コピーで解決', async
   await p.goto('/#/projects')
   await expect(p.locator('main .name').filter({ hasText: name })).toHaveCount(2)
 })
-test('キーボード、テーマ、長い文字列、レイアウトとアクセシビリティ', async ({ page: p }, info) => {
+test('キーボード、テーマ、長い文字列、レイアウトとアクセシビリティ', async ({ page: p }) => {
   await create(p, '長い名前' + 'x'.repeat(180))
   await p.goto('/#/projects')
   await button(p, '新規作成').focus()
@@ -182,8 +182,7 @@ test('キーボード、テーマ、長い文字列、レイアウトとアク�
   await expect(p.getByRole('dialog')).toHaveCount(0)
   await expect(button(p, '新規作成')).toBeFocused()
   await p.goto('/#/settings/appearance')
-  if (info.project.name === 'mobile') await button(p, 'ダーク').tap()
-  else await button(p, 'ダーク').click()
+  await p.getByRole('slider', { name: /^モード/ }).press('End')
   await p.reload()
   await expect(p.locator('html')).toHaveClass(/dark/)
   await p.goto('/#/projects')
@@ -272,24 +271,19 @@ test('未保存の入力は破棄確認で保護される。ライトの一覧�
   await width(p)
 })
 
-test('Plot の画面は外観設定に、ファビコンはシステム設定に連動する', async ({ page }) => {
+test('Plot の外観を変更してもファビコンは既存の固定アイコンを維持する', async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'light' })
-  await page.goto('/')
+  await page.goto('/#/settings/appearance')
   await expect(page).toHaveTitle('Plot')
   const icon = page.locator('link[rel=icon][type="image/png"]')
-  await expect(icon).toHaveAttribute('href', '/assets/brand/plot-tab-light-v3.png')
-  await expect(page.locator('html')).not.toHaveClass(/dark/)
-  await page.emulateMedia({ colorScheme: 'dark' })
-  await expect(page.locator('html')).toHaveClass(/dark/)
+  const control = page.getByRole('slider', { name: /^モード/ })
   await expect(icon).toHaveAttribute('href', '/assets/brand/plot-tab-dark-v3.png')
-  await page.goto('/#/settings/appearance')
-  await button(page, 'ライト').click()
+  await expect(page.locator('html')).toHaveClass(/dark/)
+  await control.press('Home')
   await expect(page.locator('html')).not.toHaveClass(/dark/)
   await expect(icon).toHaveAttribute('href', '/assets/brand/plot-tab-dark-v3.png')
-  await button(page, 'ダーク').click()
-  await page.emulateMedia({ colorScheme: 'light' })
+  await control.press('End')
   await expect(page.locator('html')).toHaveClass(/dark/)
-  await expect(icon).toHaveAttribute('href', '/assets/brand/plot-tab-light-v3.png')
 
   await page.route('**/api/session', (route) =>
     route.fulfill({ status: 401, json: { error: '認証が必要です。' } }),
@@ -299,7 +293,7 @@ test('Plot の画面は外観設定に、ファビコンはシステム設定に
   await expect(page.getByRole('heading', { name: 'ログイン' })).toBeVisible()
   await expect(page.locator('.login-brand')).toHaveText('Plot')
   await expect(page.locator('.login-brand .plot-symbol-dark')).toBeVisible()
-  await expect(icon).toHaveAttribute('href', '/assets/brand/plot-tab-light-v3.png')
+  await expect(icon).toHaveAttribute('href', '/assets/brand/plot-tab-dark-v3.png')
   await page.emulateMedia({ colorScheme: 'dark' })
   await expect(icon).toHaveAttribute('href', '/assets/brand/plot-tab-dark-v3.png')
 })
