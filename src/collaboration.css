@@ -121,7 +121,8 @@
   overflow: auto;
   border: 1px solid var(--border);
   border-radius: 6px;
-  font: 13px monospace;
+  font-size: 13px;
+  line-height: normal;
   white-space: pre-wrap;
 }
 .collab-line-preview div {

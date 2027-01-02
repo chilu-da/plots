@@ -60,3 +60,25 @@ test('旧アプリのエディタ取得失敗でもシェルとメモを失わ�
     await context.close()
   }
 })
+
+test('標準メモに貼り付けた明朝体はゴシックで表示し、他の書式は保持する', async ({ page }) => {
+  await enterProjectNotes(page)
+  const editor = page.getByRole('textbox', { name: 'メモ本文', exact: true })
+  await editor.focus()
+  await editor.evaluate((node) => {
+    const data = new DataTransfer()
+    data.setData('text/html', '<p><strong><span style="font-family: serif; font-size: 24px; color: rgb(128, 0, 0)">本文 Aa</span></strong></p>')
+    node.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }))
+  })
+  const span = editor.locator('strong span')
+  const check = async () => {
+    await expect(span).toHaveText('本文 Aa')
+    await expect(span).toHaveCSS('font-family', /^["']?Noto Sans JP Variable["']?,/)
+    await expect(span).toHaveCSS('font-size', '24px')
+    await expect(span).toHaveCSS('color', 'rgb(128, 0, 0)')
+  }
+  await check()
+  await expect(page.locator('.note-save-state')).toHaveText('保存済み', { timeout: 15000 })
+  await page.reload()
+  await check()
+})

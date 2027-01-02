@@ -23,9 +23,12 @@ test('メモの形式、別フレーム、Markdown即時変換、保存、戻る
   await editor.pressSequentially('**太字**')
   await expect(editor.locator('strong')).toHaveText('太字')
   await p.getByRole('button', { name: 'Markdownソース' }).click()
-  await p.getByRole('textbox', { name: 'Markdownソース' }).fill('## 更新\n\n- リスト')
+  await p.getByRole('textbox', { name: 'Markdownソース' }).fill('## 更新\n\n- リスト\n\n`コード`')
   await expect(p.locator('.tiptap h2')).toHaveText('更新')
   await expect(p.locator('.tiptap li')).toHaveText('リスト')
+  for (const el of [p.locator('body'), p.getByRole('textbox', { name: 'Markdownソース' }), p.locator('.tiptap h2'), p.locator('.tiptap code')]) {
+    await expect(el).toHaveCSS('font-family', /^["']?Noto Sans JP Variable["']?,/)
+  }
   await expect(p.locator('.note-save-state')).toHaveText('保存済み', { timeout: 15000 })
   await p.getByRole('button', { name: 'メモ一覧に戻る' }).click()
   await expect(p.getByRole('link', { name: /Markdownテスト/ })).toBeVisible()
