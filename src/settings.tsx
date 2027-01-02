@@ -1,6 +1,7 @@
+import { Appearance, themeLabel, subscribeTheme } from './appearance'
 import { Account } from './account'
 import { IntegrationSettings } from './integrations'
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import {
   Archive,
   ArrowClockwise,
@@ -39,11 +40,8 @@ const groups: { name: string; keys: (keyof typeof sections)[] }[] = [
   { name: 'データ', keys: ['storage', 'sync', 'backup'] },
   { name: 'ワークスペース', keys: ['connections', 'account', 'audit'] },
 ]
-const themes = { dark: 'ダーク' }
-type Theme = keyof typeof themes
-const getTheme = (): Theme => 'dark'
 export function applyTheme() {
-  document.documentElement.classList.add('dark')
+  if (!window.plotAppearance) document.documentElement.classList.add('dark')
 }
 function Conflict({ i, remote }: { i: Entry; remote: Entry }) {
   return (
@@ -163,7 +161,7 @@ function Backup({ d }: { d: Data }) {
   )
 }
 export function Settings({ d, section }: { d: Data; section?: string }) {
-  const theme = getTheme()
+  const theme = useSyncExternalStore(subscribeTheme, themeLabel)
   const [used, estimate] = useState<number>()
   useEffect(() => {
     navigator.storage?.estimate().then((x) => estimate(x.usage))
@@ -175,7 +173,7 @@ export function Settings({ d, section }: { d: Data; section?: string }) {
     none: 'Google Drive 未接続',
   }[session.storage]
   const values: Record<string, string> = {
-    appearance: themes[theme],
+    appearance: theme,
     storage,
     sync: d.pending.length ? '未送信 ' + d.pending.length + '件' : d.last ? date(d.last) : '',
   }
@@ -212,7 +210,7 @@ export function Settings({ d, section }: { d: Data; section?: string }) {
             </section>
           )
         })}
-      {section === 'appearance' && <div className="line">テーマ<span>ダーク</span></div>}
+      {section === 'appearance' && <Appearance />}
       {section === 'sync' && (
         <>
           <div className="line">

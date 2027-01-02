@@ -41,6 +41,13 @@ await test('published exact build rejects changed favicon link',()=>fail(c=>c.li
 await test('published exact build rejects additional script',()=>fail(c=>c.live=c.live.replace('</head>','<script src="/assets/bad.js"></script></head>')));
 await test('published exact assets reject changed favicon bytes',()=>fail(c=>c.badAsset=ico));
 await test('published exact assets reject changed CSS bytes',()=>fail(c=>c.badAsset='/assets/index-Xyz.css'));
+await test('theme restoration stays inside the byte-verified fixed startup script',()=>{
+  const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
+  const startup=readFileSync(new URL('../public/assets/brand/plot-startup.js',import.meta.url),'utf8');
+  assert.equal((html.match(/src="\/assets\/brand\/plot-startup.js"/g)||[]).length,1);
+  assert.doesNotMatch(html,/<script[^>]+src="\/assets\/daylight\//i);
+  assert.match(startup,/window\.plotAppearance\s*=/);
+});
 await test('published exact assets reject changed Startup JS',()=>fail(c=>c.badAsset='/assets/brand/plot-startup.js'));
 for(const [key,value] of [['enabled','true'],['github',false],['github','true'],['provider','access'],['access',true],['signup',false],['firebase',null]])
   await test('published status rejects '+key+'='+String(value),()=>fail(c=>c.auth[key]=value));
