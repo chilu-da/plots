@@ -54,7 +54,32 @@ import { ProjectMenu } from './project-menu'
 import { ProjectMark } from './project-appearance'
 import { Dialog, DialogContent, DialogTitle } from './components/ui/dialog'
 import { Brand } from './brand'
-const NoteEditor = lazy(() => import('./note-editor').then((m) => ({ default: m.NoteEditor })))
+const NoteEditor = lazy(async () => {
+  let module: typeof import('./note-editor')
+  try {
+    module = await import('./note-editor')
+  } catch (error) {
+    // WebKit can cache a failed module URL across reloads even after reconnecting.
+    // Retry only this build's same-origin editor preload, once. CSS failures still
+    // go to the note boundary rather than displaying an unstyled editor.
+    if (!(error instanceof TypeError)) throw error
+    const links = Array.from(
+      document.head.querySelectorAll<HTMLLinkElement>('link[rel="modulepreload"]'),
+    )
+    const url = links
+      .map((link) => new URL(link.href))
+      .find(
+        (url) =>
+          url.origin === location.origin &&
+          !url.search &&
+          /^\/assets\/note-editor-[\w-]+\.js$/.test(url.pathname),
+      )
+    if (!url) throw error
+    url.searchParams.set('retry', Date.now().toString(36))
+    module = await import(/* @vite-ignore */ url.href)
+  }
+  return { default: module.NoteEditor }
+})
 import { Connections } from './services'
 import { integrationNames } from './integrations'
 import { HeaderSearch } from './search'

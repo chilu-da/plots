@@ -39,7 +39,10 @@ test('旧アプリのエディタ取得失敗でもシェルとメモを失わ�
     await restored.addInitScript(() => Object.defineProperty(navigator, 'standalone', { value: true }))
     const chunk = /\/assets\/note-editor-[^/]+\.js(?:\?|$)/
     let intercepted = false
+    let networkRestored = false
     await context.route(chunk, (route) => {
+      if (networkRestored && new URL(route.request().url()).searchParams.has('retry'))
+        return route.continue()
       intercepted = true
       return route.fulfill({ status: 404, body: 'not found' })
     })
@@ -47,7 +50,8 @@ test('旧アプリのエディタ取得失敗でもシェルとメモを失わ�
     await expect(restored.getByRole('heading', { name: '標準メモ検証' })).toBeVisible()
     await expect(restored.getByRole('alert')).toContainText('メモを開けませんでした')
     expect(intercepted).toBe(true)
-    await context.unroute(chunk)
+    // Simulate WebKit retaining the canonical module failure after connectivity returns.
+    networkRestored = true
     await restored.getByRole('button', { name: '再読み込み', exact: true }).click()
     await expect(restored.getByRole('textbox', { name: 'メモ本文', exact: true })).toHaveText(
       '消えてはいけない本文',
