@@ -3,6 +3,7 @@
 @custom-variant dark (&:is(.dark *));
 
 :root {
+  --plot-font-family: 'Noto Sans JP Variable', 'Hiragino Sans', 'Yu Gothic', Meiryo, system-ui, sans-serif;
   /* 決定済みのブランド・ニュートラル・セマンティック原色 */
   --brand: #66a2de;
   --brand-secondary: #b39be3;
@@ -96,10 +97,18 @@
   --radius-md: var(--radius-control);
   --radius-lg: var(--radius-surface);
   --radius-xl: var(--radius-overlay);
-  --font-sans: 'Noto Sans JP Variable', system-ui, sans-serif;
+  --font-sans: var(--plot-font-family);
+  --font-mono: var(--plot-font-family);
 }
 
 @layer base {
+  html,
+  pre,
+  code,
+  kbd,
+  samp {
+    font-family: var(--plot-font-family);
+  }
   body {
     @apply bg-background text-foreground font-sans;
   }
@@ -1082,7 +1091,7 @@ header {
   border: 1px solid #747775;
   border-radius: 4px;
   color: #1f1f1f;
-  font-family: 'Google Sans Login', var(--font-sans);
+  font-family: 'Google Sans Login', var(--plot-font-family);
   font-weight: 500;
   font-size: 14px;
   line-height: 20px;

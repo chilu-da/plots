@@ -180,7 +180,6 @@ main[data-frame='note'] {
 .note-rich .tiptap pre,
 .note-rich .tiptap code {
   background: var(--muted);
-  font-family: monospace;
   border-radius: 4px;
 }
 .note-rich .tiptap pre {
