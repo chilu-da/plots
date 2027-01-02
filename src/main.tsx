@@ -1,5 +1,14 @@
 import { createRoot } from 'react-dom/client'
-import { lazy, Suspense, useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react'
+import {
+  Component,
+  type ReactNode,
+  lazy,
+  Suspense,
+  useEffect,
+  useLayoutEffect,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import {
   SidebarSimple,
   Tray,
@@ -45,7 +54,32 @@ import { ProjectMenu } from './project-menu'
 import { ProjectMark } from './project-appearance'
 import { Dialog, DialogContent, DialogTitle } from './components/ui/dialog'
 import { Brand } from './brand'
-const NoteEditor = lazy(() => import('./note-editor').then((m) => ({ default: m.NoteEditor })))
+const NoteEditor = lazy(async () => {
+  let module: typeof import('./note-editor')
+  try {
+    module = await import('./note-editor')
+  } catch (error) {
+    // WebKit can cache a failed module URL across reloads even after reconnecting.
+    // Retry only this build's same-origin editor preload, once. CSS failures still
+    // go to the note boundary rather than displaying an unstyled editor.
+    if (!(error instanceof TypeError)) throw error
+    const links = Array.from(
+      document.head.querySelectorAll<HTMLLinkElement>('link[rel="modulepreload"]'),
+    )
+    const url = links
+      .map((link) => new URL(link.href))
+      .find(
+        (url) =>
+          url.origin === location.origin &&
+          !url.search &&
+          /^\/assets\/note-editor-[\w-]+\.js$/.test(url.pathname),
+      )
+    if (!url) throw error
+    url.searchParams.set('retry', Date.now().toString(36))
+    module = await import(/* @vite-ignore */ url.href)
+  }
+  return { default: module.NoteEditor }
+})
 import { Connections } from './services'
 import { integrationNames } from './integrations'
 import { HeaderSearch } from './search'
@@ -92,6 +126,25 @@ const pages = [
   ['settings/audit', '変更履歴', ClockCounterClockwise],
   ['trash', 'ゴミ箱', Trash],
 ] as const
+// A stale home-screen tab can request an editor chunk from an older deployment.
+// Keep navigation alive; retry against the current shell without clearing local drafts.
+class NoteErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+  render() {
+    if (!this.state.failed) return this.props.children
+    return (
+      <div role="alert" className="empty">
+        <p>メモを開けませんでした。</p>
+        <Button variant="secondary" onClick={() => window.location.reload()}>
+          再読み込み
+        </Button>
+      </div>
+    )
+  }
+}
 function Side({ d, path, close }: { d: Data; path: string; close?: () => void }) {
   return (
     <nav className="side" aria-label="サブメニュー">
@@ -271,9 +324,11 @@ function Page({ d, hash, shared }: { d: Data; hash: string; shared?: SharedFrame
                 note.noteFormat === 'board' ? (
                   <Canvas d={d} p={p} selected={selected} boardId={note.id} />
                 ) : (
-                  <Suspense fallback={<Empty>読み込み中</Empty>}>
-                    <NoteEditor i={note} d={d} />
-                  </Suspense>
+                  <NoteErrorBoundary key={note.id}>
+                    <Suspense fallback={<Empty>読み込み中</Empty>}>
+                      <NoteEditor i={note} d={d} />
+                    </Suspense>
+                  </NoteErrorBoundary>
                 )
               ) : (
                 <Empty>メモが見つかりません</Empty>

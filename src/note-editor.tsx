@@ -193,6 +193,9 @@ function RichEditor({
   const [blocks, showBlocks] = useState(false)
   const editor = useEditor(
     {
+      // A suspended render can outlive Tiptap’s pre-mount disposal timer on WebKit.
+      // Create the editor after React commits; never serialize a disposed instance.
+      immediatelyRender: false,
       extensions: [
         StarterKit.configure({ link: { openOnClick: false } }),
         ...(markdown ? [] : [TextStyleKit]),
@@ -205,13 +208,15 @@ function RichEditor({
       editorProps: {
         attributes: { 'aria-label': 'メモ本文', role: 'textbox', 'aria-multiline': 'true' },
       },
-      onUpdate: ({ editor }) => update(markdown ? editor.getMarkdown() : editor.getHTML()),
+      onUpdate: ({ editor }) => {
+        if (!editor.isDestroyed) update(markdown ? editor.getMarkdown() : editor.getHTML())
+      },
     },
     [format, writable],
   )
   const [, render] = useState(0)
   useEffect(() => {
-    if (!editor) return
+    if (!editor || editor.isDestroyed) return
     const refresh = () => render((v) => v + 1)
     editor.on('transaction', refresh)
     return () => {
@@ -219,7 +224,7 @@ function RichEditor({
     }
   }, [editor])
   useEffect(() => {
-    if (!editor || source) return
+    if (!editor || editor.isDestroyed || source) return
     const current = markdown ? editor.getMarkdown() : editor.getHTML()
     if (current !== value && !(value === '' && editor.isEmpty))
       editor.commands.setContent(value, {
@@ -228,9 +233,9 @@ function RichEditor({
       })
   }, [editor, value, source, markdown])
   useEffect(() => {
-    editor?.setEditable(writable && !source)
+    if (editor && !editor.isDestroyed) editor.setEditable(writable && !source, false)
   }, [editor, writable, source])
-  if (!editor) return null
+  if (!editor || editor.isDestroyed) return null
   return (
     <>
       <div className="note-toolbar">
