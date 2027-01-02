@@ -15,7 +15,8 @@ import {
 } from '@phosphor-icons/react'
 import { EditorContent, useEditor } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
-import { TextStyleKit } from '@tiptap/extension-text-style'
+import { TextStyle, TextStyleKit } from '@tiptap/extension-text-style'
+import { DOMSerializer } from '@tiptap/pm/model'
 import { Markdown } from '@tiptap/markdown'
 import Placeholder from '@tiptap/extension-placeholder'
 import { noteFormats, type Entry } from '../shared/model'
@@ -23,6 +24,18 @@ import { editable, isShared, message, save, session, type Data } from './data'
 import { Button, Icon } from './ui'
 import { HandwritingEditor } from './handwriting-editor'
 type Format = keyof typeof noteFormats
+
+// Retain the saved markup for editing/serialization. The live editor must not
+// render a pasted font family, even when the imported CSS marks it !important.
+const GothicTextStyle = TextStyle.extend({
+  addMarkView() {
+    return ({ mark, view, inline }) => {
+      const rendered = DOMSerializer.renderSpec(view.dom.ownerDocument, mark.type.spec.toDOM!(mark, inline))
+      rendered.dom.style.removeProperty('font-family')
+      return rendered
+    }
+  },
+})
 
 const limit = 120000
 function draftKey(id: string) {
@@ -198,7 +211,7 @@ function RichEditor({
       immediatelyRender: false,
       extensions: [
         StarterKit.configure({ link: { openOnClick: false } }),
-        ...(markdown ? [] : [TextStyleKit]),
+        ...(markdown ? [] : [TextStyleKit.configure({ textStyle: false }), GothicTextStyle]),
         Markdown,
         Placeholder.configure({ placeholder: 'メモを入力' }),
       ],

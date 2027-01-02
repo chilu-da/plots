@@ -67,11 +67,12 @@ test('標準メモに貼り付けた明朝体はゴシックで表示し、他�
   await editor.focus()
   await editor.evaluate((node) => {
     const data = new DataTransfer()
-    data.setData('text/html', '<p><strong><span style="font-family: serif; font-size: 24px; color: rgb(128, 0, 0)">本文 Aa</span></strong></p>')
+    data.setData('text/html', '<p><strong><span style="font-family: serif !important; font-size: 24px; color: rgb(128, 0, 0)">本文 Aa</span></strong></p>')
     node.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }))
   })
-  const span = editor.locator('strong span')
+  const span = editor.locator('span[style]')
   const check = async () => {
+    await expect(editor.locator('strong')).toHaveText('本文 Aa')
     await expect(span).toHaveText('本文 Aa')
     await expect(span).toHaveCSS('font-family', /^["']?Noto Sans JP Variable["']?,/)
     await expect(span).toHaveCSS('font-size', '24px')

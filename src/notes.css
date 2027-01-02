@@ -140,12 +140,6 @@ main[data-frame='note'] {
   min-height: 60vh;
   outline: none;
 }
-/* Saved/pasted rich text can contain inline fonts. Change only its presentation,
-   keeping the original document, size, colour and emphasis intact. */
-.note-rich .tiptap [style],
-.note-rich .tiptap font[face] {
-  font-family: var(--plot-font-family) !important;
-}
 .note-rich .tiptap:focus-visible {
   outline: none;
 }
